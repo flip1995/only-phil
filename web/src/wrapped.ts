@@ -36,7 +36,24 @@ type Summary = {
   last: string | null;
   unexpected_exits: number;
 };
-type Response = { summary: Summary; years: number[]; button: boolean };
+/** The logged-in friend's own year (only sent to them). */
+type You = {
+  name: string;
+  hours: number;
+  evenings: number;
+  favorite: { label: string; hours: number } | null;
+  rank: number | null;
+  of: number;
+  latest: { date: string; time: string } | null;
+  longest: Session | null;
+  points: number;
+  bets: number;
+  won: number;
+  biggest_win: { question: string; points: number } | null;
+  boldest_bet: { question: string; points: number } | null;
+  net: number;
+};
+type Response = { summary: Summary; you: You | null; years: number[]; button: boolean };
 
 const app = document.getElementById("app")!;
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -195,14 +212,57 @@ function weekdayChart(hours: number[]): HTMLElement {
   );
 }
 
-function cards(s: Summary): Card[] {
+const ordinal = (n: number) => {
+  const tail = n % 100 >= 11 && n % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th";
+  return `${n}${tail}`;
+};
+const signed = (n: number) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${number(Math.abs(n))}`;
+
+/** "Your year" and "Your points": only for the friend logged in to an account. */
+function yourCards(you: You, year: number): Card[] {
+  const out: Card[] = [];
+  if (you.hours > 0) {
+    out.push(
+      card(
+        "you",
+        kicker(`Your ${year}, ${you.name}`),
+        bigNumber(you.hours, you.hours >= 10 ? 0 : 1, "hours watched"),
+        line(
+          `On ${plural(you.evenings, "evening")}${you.rank ? `: ${ordinal(you.rank)} of ${plural(you.of, "friend")} with an account` : ""}.`,
+        ),
+        you.favorite ? line(`Your favorite: ${you.favorite.label} (${hoursText(you.favorite.hours)} h).`, "hint") : null,
+        you.longest
+          ? line(`Longest stretch: ${hoursText(you.longest.hours)} h on ${shortDate(you.longest.date)}, ${you.longest.start}–${you.longest.end}.`, "hint")
+          : null,
+        you.latest ? line(`Latest night: still watching at ${you.latest.time} (${shortDate(you.latest.date)}).`, "hint") : null,
+      ),
+    );
+  }
+  if (you.points > 0 || you.bets > 0) {
+    out.push(
+      card(
+        "points",
+        kicker("Your points"),
+        bigNumber(you.points, 0, "★ earned"),
+        you.bets > 0
+          ? line(`${plural(you.bets, "prediction")} played, ${number(you.won)} won · ${signed(you.net)} ★ overall.`)
+          : line("No predictions played yet. Next year?"),
+        you.biggest_win ? line(`Best call: +${number(you.biggest_win.points)} ★ on "${you.biggest_win.question}"`, "hint") : null,
+        you.boldest_bet ? line(`Boldest bet: ${number(you.boldest_bet.points)} ★ on "${you.boldest_bet.question}"`, "hint") : null,
+      ),
+    );
+  }
+  return out;
+}
+
+function cards(s: Summary, you: You | null): Card[] {
   const out: Card[] = [];
   out.push(
     card(
       "intro",
       el("img", { className: "wordmark", src: "/wordmark.svg", alt: "OnlyPhil" }),
       el("h1", {}, "Wrapped ", el("span", { className: "accent" }, String(s.year))),
-      line("Phil's year of streaming, in numbers."),
+      line(you ? `Hi ${you.name}! Phil's year of streaming, and yours.` : "Phil's year of streaming, in numbers."),
       s.sample ? line("Preview with made-up data", "badge-sample") : null,
       line("Tap, swipe or press → to start", "hint"),
     ),
@@ -346,24 +406,26 @@ function cards(s: Summary): Card[] {
       ),
     );
   }
-  out.push(summaryCard(s));
+  // Your own year comes right before the summary.
+  if (you) out.push(...yourCards(you, s.year));
+  out.push(summaryCard(s, you));
   return out;
 }
 
 // ---------- Summary image ----------
 
-function summaryCard(s: Summary): Card {
+function summaryCard(s: Summary, you: You | null): Card {
   const canvas = el("canvas", { className: "share" });
   const download = el("button", { className: "primary" }, "Download as image");
   download.addEventListener("click", () => {
     const a = el("a", { href: canvas.toDataURL("image/png"), download: `only-phil-wrapped-${s.year}.png` });
     a.click();
   });
-  void drawSummary(canvas, s);
+  void drawSummary(canvas, s, you);
   return card("summary", kicker("That was " + s.year), canvas, download);
 }
 
-async function drawSummary(canvas: HTMLCanvasElement, s: Summary) {
+async function drawSummary(canvas: HTMLCanvasElement, s: Summary, you: You | null) {
   const W = 1080;
   const H = 1350;
   canvas.width = W;
@@ -444,6 +506,18 @@ async function drawSummary(canvas: HTMLCanvasElement, s: Summary) {
   ctx.font = font(28, 500);
   const owl = s.most_loyal ? `Most loyal: ${s.most_loyal.name}` : "";
   ctx.fillText(owl, 90, H - 80);
+  if (you) {
+    // "You: 42 h · #2 · +3,400 ★"
+    const parts = [`${hoursText(you.hours)} h`];
+    if (you.rank) parts.push(`#${you.rank}`);
+    if (you.bets > 0) parts.push(`${signed(you.net)} ★`);
+    else if (you.points > 0) parts.push(`${number(you.points)} ★`);
+    ctx.fillStyle = "#00AFF0";
+    ctx.font = font(34, 700);
+    ctx.textAlign = "right";
+    ctx.fillText(clip(ctx, `${you.name}: ${parts.join(" · ")}`, 560), W - 90, H - 80);
+    ctx.textAlign = "left";
+  }
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -467,7 +541,7 @@ class Story {
   private dots = el("div", { className: "progress" });
 
   constructor(private data: Response) {
-    this.cards = cards(data.summary);
+    this.cards = cards(data.summary, data.you);
   }
 
   show() {

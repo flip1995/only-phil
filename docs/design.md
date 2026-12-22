@@ -58,9 +58,11 @@ Viewers control their own layout. The streamer controls what is streamed.
 | `src/platform/test_pattern.rs`, `tone.rs` | Test sources outside Windows |
 | `src/platform/windows/` | Capture, encoder, browser, tray, autostart, self-test, watchdog |
 | `src/platform/windows/audio/` | Capture, sessions, routing (`route.rs`), local monitor |
-| `src/wrapped/` | Yearly stats: collector and file format (`mod.rs`), summary (`summary.rs`), sample data (`sample.rs`) |
+| `src/wrapped/` | Yearly stats: collector and file format (`mod.rs`), summary and personal year (`summary.rs`), sample data (`sample.rs`) |
+| `src/game/` | Accounts, points and predictions (`mod.rs`), payout and refund rules (`predictions.rs`), usernames (`accounts.rs`) |
 | `web/src/viewer.ts`, `web/src/control.ts` | Viewer page and control panel |
-| `web/src/login.ts`, `web/src/wrapped.ts` | Shared login form with the friend's name; the Wrapped slideshow |
+| `web/src/login.ts`, `web/src/wrapped.ts` | Shared login form (viewer password, optional account); the Wrapped slideshow |
+| `web/src/game.ts`, `web/src/dashboard-game.ts` | Account menu, prediction cards and toasts; the control panel's Predictions and Users |
 
 ## Signaling
 
@@ -74,26 +76,60 @@ JSON over the WebSocket `/api/ws` on the viewer port (session cookie required).
 | server → browser | `{type:"closed", reason}` | Media connection lost; the browser reconnects. |
 | server → browser | `{type:"stream_state", stream, paused}` | `paused` is a reason (`"minimized"`) or `null`. |
 | server → browser | `{type:"error", code, message}` | Media can't be delivered; shown to the viewer. |
+| server → browser | `{type:"account", account}` | The friend's account and points (`null`: none); on connect and on change. |
+| server → browser | `{type:"predictions", predictions}` | Running predictions with pools and the friend's bet; empty for guests and opted-out accounts. |
+| server → browser | `{type:"notice", text}` | A toast, e.g. a prediction's result. |
 | browser → server | `{type:"answer", sdp}` | Answer to the last offer. |
 | browser → server | `{type:"subscribe", streams:[ids]}` | Streams the viewer has open and not paused; others get no media. |
 | browser → server | `{type:"quality", stream, layer:"hi"\|"lo"}` | Layer per stream: the viewer's choice, or picked from the tile width with "Auto". |
 | browser → server | `{type:"direct_failed"}` | The direct connection didn't come up within 10 s or failed. |
-| browser → server | `{type:"name", name}` | The friend changed their name (`null`: none). The name at connect comes from the `op_name` cookie. |
+| browser → server | `{type:"visibility", visible}` | Whether the page is visible; sent on connect and on change. Only visible pages earn points. |
 
 ## Wrapped stats
 
 A collector task appends to `<data dir>/wrapped/<year>.jsonl` once per minute
 (`ONLY_PHIL_WRAPPED_INTERVAL_SECS` shortens it for development), but only while
 a stream runs or a viewer page is open, and only if `wrapped_collect` is on.
-Each line is JSON tagged by `k`: `min` (`ts` Unix seconds, `tz` the PC's UTC
-offset in minutes, `s` seconds covered, `streams` with `label`, viewer names and
-relay count, `online` names, `bytes` sent directly, `frames` encoded), `start`,
-`end` and `rename` (streams seen at a tick), and `exit` (written by the watchdog
-after an unexpected exit). Labels are the stream's name, else the browser host
-or the program name, never window titles. `GET /api/wrapped?year=` (viewer login
-required) reads the file and returns the summary; evenings run from 06:00 to
-06:00 local time, and a pause of 10 minutes ends a session. `?sample=1` returns
-deterministic made-up data.
+The raw minutes are kept so new numbers can be computed for past years. Each
+line is compact JSON tagged by `k` (empty fields are left out): `min` (`ts` Unix
+seconds, `tz` the PC's UTC offset in minutes, `s` seconds covered, `st` streams
+with `id`, label `l`, viewer accounts `v` and relay count `r`, `o` open pages by
+account, `b` bytes sent directly, `f` frames encoded), `start`, `end` and
+`rename` (streams seen at a tick), `exit` (written by the watchdog after an
+unexpected exit), `pts` (account `u` earned `n` points), `bet` (`u` put `n` on
+answer `a` of prediction `id`), and `pred` (a prediction ended: question `q`,
+state `st`, winner `w`, and `p` = `[account, staked, got back]`; a later `pred`
+line for the same `id`, e.g. after a refund, replaces the earlier one). Labels
+are the stream's name, else the browser host or the program name, never window
+titles. `GET /api/wrapped?year=` (viewer login required) reads the file line by
+line and returns the summary, plus `you` (only the asking account's own numbers)
+when an account is logged in; evenings run from 06:00 to 06:00 local time, and
+a pause of 10 minutes ends a session. `?sample=1` returns deterministic
+made-up data (with "Max" as `you`).
+
+## Accounts, points and predictions
+
+After the viewer-password login a friend can create an account (name, password
+of at least 4 characters). `<data dir>/accounts.json` holds names, Argon2
+hashes, points, the blocked and opted-out flags and the login tokens (cookie
+`op_account`, 30 days); `predictions.json` holds every prediction with all
+bets and payouts. Both are rewritten after each change (temp file + rename).
+Account logins share the viewer login's guessing limit.
+
+Points: every few seconds a task adds the elapsed time for each account that
+has a stream open on a visible page (per account, however many pages);
+every 5 minutes of that earn 100 points (`ONLY_PHIL_POINTS_INTERVAL_SECS`
+shortens it for development).
+
+Predictions run open → locked → resolved, or cancelled. On resolve, the whole
+pot goes to the stakes on the winning answer in proportion, rounded down; the
+leftover goes to the biggest winning stake (earliest bet on a tie). Nobody on
+the winner, or cancel: every stake goes back. Refund (Phil, resolved only,
+once) gives each account `stake − payout`, never taking a balance below 0; what
+couldn't be taken back is recorded with the prediction. Trust model: a friend
+who bought a question (1,000 points, which become their stake) locks and
+resolves it themselves; Phil can lock, resolve, cancel or refund any
+prediction and block friends from buying.
 
 ## Control panel safety
 

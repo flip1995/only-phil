@@ -1,3 +1,4 @@
+import { loadGame, predictionsSection, renderGame, usersSection } from "./dashboard-game";
 import "./style.css";
 
 type SourceSpec = { kind: string; [key: string]: unknown };
@@ -203,6 +204,7 @@ function render() {
     }
   });
 
+  renderGame();
   app.replaceChildren(
     el(
       "div",
@@ -225,6 +227,8 @@ function render() {
         addError,
         audioHint,
       ),
+      predictionsSection,
+      usersSection,
       profileSection,
       el("section", {}, el("h2", {}, "Viewer password"), passwordForm, passwordStatus),
       appSection,
@@ -700,10 +704,10 @@ async function loadStreams() {
   showViewerCounts(streams);
 }
 
-/** "Max, Anna, someone": friends who gave no name are "someone". */
+/** "Max, Anna, someone": guests (no account) are "someone"; a friend on two tabs counts once. */
 function names(list: (string | null)[]): string {
-  const named = list.filter((n): n is string => !!n);
-  const unnamed = list.length - named.length;
+  const named = [...new Set(list.filter((n): n is string => !!n))];
+  const unnamed = list.filter((n) => !n).length;
   const rest = unnamed === 0 ? [] : [unnamed === 1 ? "someone" : `${unnamed} others`];
   return [...named, ...rest].join(", ");
 }
@@ -1249,6 +1253,8 @@ loadAudioSupport();
 loadAudioSessions();
 loadSettings().then(loadNetwork);
 setInterval(loadStreams, 5000);
+loadGame();
+setInterval(loadGame, 5000);
 setInterval(loadNetwork, 3000);
 
 // ---------- Wrapped ----------

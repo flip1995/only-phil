@@ -10,7 +10,8 @@ import {
   type IWatermarkRenderer,
 } from "dockview-core";
 import "./generated/dockview.css";
-import { getName, MAX_NAME, setName, showLogin as loginForm } from "./login";
+import { GameUi, type AccountView, type PredictionView } from "./game";
+import { showLogin as loginForm } from "./login";
 import { Stats } from "./stats";
 import "./style.css";
 
@@ -25,6 +26,9 @@ type ServerMsg =
   | { type: "closed"; reason: string }
   | { type: "error"; code: string; message: string }
   | { type: "stream_state"; stream: number; paused: string | null }
+  | { type: "account"; account: AccountView | null }
+  | { type: "predictions"; predictions: PredictionView[] }
+  | { type: "notice"; text: string }
   | { type: "keepalive" };
 
 /** Set (for this tab) once the direct connection failed. */
@@ -152,6 +156,8 @@ class Viewer {
   /** Received track (MediaStreamTrack.id) → stream, for the Stats panel. */
   trackStreams = new Map<string, number>();
   stats?: Stats;
+  /** Account, points and predictions. */
+  game = new GameUi();
 
   start() {
     const dock = el("div", { className: "dock" });
@@ -191,13 +197,22 @@ class Viewer {
         "details",
         { className: "menu" },
         el("summary", {}, "Streams ▾"),
-        el("div", { className: "menu-body" }, this.streamsMenu, this.nameField()),
+        el("div", { className: "menu-body" }, this.streamsMenu),
       ),
+      this.game.menu,
       statsButton,
       ...wrapped,
       fullscreen,
     );
-    this.root = el("div", { className: "viewer" }, dock, toolbar, stats.element);
+    this.root = el(
+      "div",
+      { className: "viewer" },
+      dock,
+      toolbar,
+      stats.element,
+      this.game.overlay,
+      this.game.toasts,
+    );
     app.replaceChildren(this.root);
     this.setupAutoHide();
 
@@ -220,29 +235,10 @@ class Viewer {
       if (this.restored) localStorage.setItem(LAYOUT_KEY, JSON.stringify(this.api.toJSON()));
     });
 
+    // Only a visible page earns points.
+    document.addEventListener("visibilitychange", () => this.sendVisibility());
     this.connect();
     (window as unknown as { onlyPhil: Viewer }).onlyPhil = this;
-  }
-
-  /** "Your name": shown to Phil and in Wrapped; saved in this browser. */
-  nameField(): HTMLElement {
-    const input = el("input", {
-      type: "text",
-      value: getName(),
-      placeholder: "Your name (optional)",
-      maxLength: MAX_NAME,
-      title: "Shown to Phil (who is watching) and in the yearly Wrapped. Stays on Phil's PC.",
-    });
-    const save = () => {
-      setName(input.value);
-      const name = getName();
-      this.send({ type: "name", name: name || null });
-    };
-    input.addEventListener("change", save);
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") input.blur();
-    });
-    return el("label", { className: "menu-name" }, el("span", { className: "hint" }, "Your name"), input);
   }
 
   /** The Stats panel, reading this viewer's connection and tiles. */
@@ -284,7 +280,7 @@ class Viewer {
 
   /** Overlays stay while a menu is open, a dropdown is focused or the pointer is on a control. */
   keepOverlays(): boolean {
-    if (this.root.querySelector("details[open]")) return true;
+    if (this.root.querySelector("details[open]") || document.querySelector(".dialog")) return true;
     const active = document.activeElement;
     if (active instanceof HTMLSelectElement && this.root.contains(active)) return true;
     return !!this.root.querySelector(
@@ -298,6 +294,7 @@ class Viewer {
     const relay = sessionStorage.getItem(DIRECT_FAILED_KEY) === "1" ? "?relay=1" : "";
     const ws = new WebSocket(`${proto}://${location.host}/api/ws${relay}`);
     this.ws = ws;
+    ws.onopen = () => this.sendVisibility();
 
     ws.onmessage = (event) => {
       const msg: ServerMsg = JSON.parse(event.data);
@@ -326,6 +323,15 @@ class Viewer {
           if (msg.paused) this.paused.set(msg.stream, msg.paused);
           else this.paused.delete(msg.stream);
           this.panels.get(msg.stream)?.showPaused(msg.paused);
+          break;
+        case "account":
+          this.game.setAccount(msg.account);
+          break;
+        case "predictions":
+          this.game.setPredictions(msg.predictions);
+          break;
+        case "notice":
+          this.game.notice(msg.text);
           break;
       }
     };
@@ -436,6 +442,10 @@ class Viewer {
     // The server forgets nothing, but a new connection starts from scratch.
     this.sendSubscribe();
     for (const [stream, layer] of this.layers) this.send({ type: "quality", stream, layer });
+  }
+
+  sendVisibility() {
+    this.send({ type: "visibility", visible: document.visibilityState === "visible" });
   }
 
   send(msg: object) {

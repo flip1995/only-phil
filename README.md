@@ -11,9 +11,7 @@ Each friend arranges the streams the way they like.
 ## For friends: watching
 
 1. Open the link you got (for example `https://stream.example.com`).
-2. Enter the password and click **Watch**. You can also enter your name: Phil
-   then sees who is watching, and it shows up in the yearly Wrapped. Your
-   browser remembers it; change it later under **Streams ▾**.
+2. Enter the password and click **Watch**.
 3. Streams appear by themselves. Arrange them:
    - **Drag** a stream's tab to put it next to, above or below another one.
    - **Drag the borders** between streams to resize them.
@@ -39,9 +37,23 @@ your browser measures (bitrate, frames, packet loss, round trip) with graphs of
 the last 3 minutes, and a guess whether your network, your device or Phil's PC
 is the cause. **Export JSON** saves the numbers to send to Phil.
 
+**Account and points (optional).** Under **Account ▾** at the top, create an
+account with a name and password (or log in to it). Phil then sees who is
+watching, and while you watch (a stream open, the page in front) you collect
+100 ★ every 5 minutes. Your account and points stay on Phil's PC; only a hash
+of your password is stored.
+
+**Predictions.** Phil can ask a multiple-choice question. It shows up at the
+bottom left: pick an answer and bet some of your points. When Phil picks the
+right answer, everybody who picked it shares all the points bet, by how much
+they bet. If nobody picked it, everybody gets their points back. For 1,000 ★ you
+can **Ask a question** yourself: the 1,000 ★ become your bet on your own answer,
+and you close betting and pick the winner. Don't want them? Untick **Show
+predictions** in the Account menu; you still collect points.
+
 **Wrapped** (at `/wrapped`, or the button at the top if Phil turned it on)
 looks back at Phil's year: hours streamed, top streams, peak night, who watched
-the most.
+the most. Logged in to your account, you also see your own year and points.
 
 ---
 
@@ -149,8 +161,8 @@ Each stream in the control panel has these settings:
 
 - **🔈 and the slider:** mute or turn down the stream **for you only**. Your
   friends still hear it. This needs VB-CABLE.
-- **👁 N watching:** who has the stream open right now (friends who gave no
-  name are "someone"). The top of the control panel shows who is online.
+- **👁 N watching:** who has the stream open right now (friends without an
+  account are "someone"). The top of the control panel shows who is online.
 - **Name:** what your friends see on the stream's tab. Press Enter to save.
   Leave it empty to show the window title.
 - **Sound from:** where the stream's sound comes from. *Automatic* takes the
@@ -169,12 +181,28 @@ example, 5 friends watching 3 streams at 6 Mbit/s need 90 Mbit/s of upload.
 Lower the quality or use the [Cloudflare relay](#optional-cloudflare-relay)
 if that's too much.
 
+#### Predictions and accounts
+
+Friends can create accounts on the viewer page and collect points while they
+watch. Under **Predictions** in the control panel you start a multiple-choice
+question (2 to 6 answers), close betting, and pick the winning answer; the
+winners share the pot by stake. **Cancel** gives everybody their points back.
+At most 3 questions run at once.
+
+Friends can also buy a question for 1,000 ★ and resolve it themselves. If
+someone abuses that, **Refund** under **History** undoes a resolved question
+(stakes back, winnings taken back, never below 0), and under **Users** you can
+untick **May ask** for them, set a new password, or delete the account.
+
+Accounts and points are in `%LOCALAPPDATA%\only-phil\accounts.json` (passwords
+only as hashes), every question ever in `predictions.json` next to it.
+
 #### Wrapped: your year in numbers
 
 While you stream, only-phil writes one small line per minute: what is streamed
 (the stream's name, else the app or site, never window titles) and who watches
-(the names friends entered). It stays on your PC in
-`%LOCALAPPDATA%\only-phil\wrapped`, one file per year (a few MB at most).
+(by account), plus points and predictions. It stays on your PC in
+`%LOCALAPPDATA%\only-phil\wrapped`, one file per year (a few MB).
 `/wrapped` on the viewer page turns it into a slideshow for you and your
 friends.
 

@@ -1,0 +1,370 @@
+// The control panel's "Predictions" and "Users" sections: start and settle
+// predictions (including refunds), and manage friends' accounts.
+
+type Bet = { user: string; answer: number; amount: number };
+type Prediction = {
+  id: number;
+  question: string;
+  answers: string[];
+  creator: string | null;
+  state: "open" | "locked" | "resolved" | "cancelled" | "refunded";
+  winner: number | null;
+  bets: Bet[];
+  payouts: { user: string; got: number }[];
+  shortfalls: { user: string; missing: number }[];
+  created: number;
+  ended: number | null;
+  pot: number;
+  pools: [number, number][];
+};
+type User = {
+  username: string;
+  points: number;
+  blocked: boolean;
+  opted_out: boolean;
+  created: number;
+  online: boolean;
+};
+
+const MAX_ANSWERS = 6;
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props: Partial<HTMLElementTagNameMap[K]> = {},
+  ...children: (Node | string)[]
+): HTMLElementTagNameMap[K] {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `${res.status} ${res.statusText}`);
+  return data as T;
+}
+
+const stars = (n: number) => `${n.toLocaleString("en-US")} ★`;
+const when = (unix: number | null) => (unix ? new Date(unix * 1000).toLocaleString() : "");
+const STATE_TEXT: Record<Prediction["state"], string> = {
+  open: "open",
+  locked: "betting closed",
+  resolved: "resolved",
+  cancelled: "cancelled",
+  refunded: "refunded",
+};
+const STATE_KIND: Record<Prediction["state"], string> = {
+  open: "ok",
+  locked: "warn",
+  resolved: "info",
+  cancelled: "warn",
+  refunded: "error",
+};
+
+export const predictionsSection = el("section");
+export const usersSection = el("section");
+
+const predictionsStatus = el("p", { className: "hint" });
+const running = el("div", { className: "game-running" });
+const history = el("div", { className: "game-history" });
+const usersList = el("div");
+const usersStatus = el("p", { className: "hint" });
+let shownPredictions = "";
+let shownUsers = "";
+
+/** Builds both sections once; the lists refresh in place. */
+export function renderGame() {
+  predictionsSection.replaceChildren(
+    el("h2", {}, "Predictions"),
+    el(
+      "p",
+      { className: "hint" },
+      "Ask your friends a multiple-choice question. Friends with an account bet the points they earn " +
+        "by watching (100 every 5 minutes); the winners share the pot by stake. Friends can also buy a " +
+        "question for 1,000 points and resolve it themselves; you can step in on any of them.",
+    ),
+    createForm(),
+    running,
+    el("h3", {}, "History"),
+    history,
+    predictionsStatus,
+  );
+  usersSection.replaceChildren(
+    el("h2", {}, "Users"),
+    el("p", { className: "hint" }, "Friends' accounts. They create them on the viewer page."),
+    usersList,
+    usersStatus,
+  );
+}
+
+function createForm(): HTMLElement {
+  const question = el("input", { type: "text", maxLength: 120, placeholder: "Question, e.g. Who scores first?" });
+  const answers = el("div", { className: "game-answers" });
+  const addAnswer = () => {
+    if (answers.children.length >= MAX_ANSWERS) return;
+    const input = el("input", { type: "text", maxLength: 60, placeholder: `Answer ${answers.children.length + 1}` });
+    const remove = el("button", { type: "button", title: "Remove this answer" }, "✕");
+    const row = el("div", { className: "row" }, input, remove);
+    remove.addEventListener("click", () => {
+      if (answers.children.length > 2) row.remove();
+    });
+    answers.append(row);
+  };
+  addAnswer();
+  addAnswer();
+  const more = el("button", { type: "button" }, "+ Answer");
+  more.addEventListener("click", addAnswer);
+  const start = el("button", { className: "primary", type: "submit" }, "Start prediction");
+  const error = el("p", { className: "error" });
+  const form = el(
+    "form",
+    { className: "game-create" },
+    question,
+    answers,
+    el("div", { className: "row" }, more, start),
+    error,
+  );
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    error.textContent = "";
+    const texts = [...answers.querySelectorAll("input")].map((i) => i.value);
+    try {
+      await api("POST", "/api/predictions", { question: question.value, answers: texts });
+      question.value = "";
+      for (const input of answers.querySelectorAll("input")) input.value = "";
+      while (answers.children.length > 2) answers.lastElementChild!.remove();
+      loadGame();
+    } catch (err) {
+      error.textContent = (err as Error).message;
+    }
+  });
+  return form;
+}
+
+/** Refreshes both lists (unless the streamer is using a control in them). */
+export async function loadGame() {
+  try {
+    const [{ predictions }, { users }] = await Promise.all([
+      api<{ predictions: Prediction[] }>("GET", "/api/predictions"),
+      api<{ users: User[] }>("GET", "/api/users"),
+    ]);
+    const busy = (root: HTMLElement) => root.contains(document.activeElement);
+    const pKey = JSON.stringify(predictions);
+    if (pKey !== shownPredictions && !busy(running) && !busy(history)) {
+      shownPredictions = pKey;
+      showPredictions(predictions);
+    }
+    const uKey = JSON.stringify(users);
+    if (uKey !== shownUsers && !busy(usersList)) {
+      shownUsers = uKey;
+      showUsers(users);
+    }
+  } catch (err) {
+    predictionsStatus.textContent = (err as Error).message;
+  }
+}
+
+async function act(path: string, body: unknown = {}, status = predictionsStatus) {
+  try {
+    await api("POST", path, body);
+    status.textContent = "";
+  } catch (err) {
+    status.textContent = (err as Error).message;
+  }
+  shownPredictions = "";
+  shownUsers = "";
+  loadGame();
+}
+
+function showPredictions(all: Prediction[]) {
+  const active = all.filter((p) => p.state === "open" || p.state === "locked");
+  const done = all.filter((p) => p.state !== "open" && p.state !== "locked");
+  // Rows the streamer opened stay open.
+  const open = new Set([...history.querySelectorAll<HTMLElement>("details[open]")].map((d) => d.dataset.id));
+  running.replaceChildren(
+    ...(active.length ? active.map(runningCard) : [el("p", { className: "hint" }, "No prediction is running.")]),
+  );
+  history.replaceChildren(
+    ...(done.length ? done.map((p) => historyRow(p, open.has(String(p.id)))) : [el("p", { className: "hint" }, "Nothing yet.")]),
+  );
+}
+
+function pools(p: Prediction): HTMLElement {
+  return el(
+    "div",
+    { className: "game-pools" },
+    ...p.answers.map((answer, i) => {
+      const [points, bettors] = p.pools[i] ?? [0, 0];
+      const share = p.pot ? Math.round((points / p.pot) * 100) : 0;
+      const fill = el("span", { className: "fill" });
+      fill.style.width = `${share}%`;
+      return el(
+        "div",
+        { className: `game-pool${p.winner === i ? " winner" : ""}` },
+        el("span", {}, answer),
+        el("span", { className: "hint" }, `${stars(points)} · ${bettors} · ${share}%`),
+        el("span", { className: "bar" }, fill),
+      );
+    }),
+  );
+}
+
+function runningCard(p: Prediction): HTMLElement {
+  const lock = el("button", { disabled: p.state !== "open", title: "No more bets" }, "Close betting");
+  lock.addEventListener("click", () => act(`/api/predictions/${p.id}/lock`));
+  const winner = el(
+    "select",
+    {},
+    el("option", { value: "" }, "Winner…"),
+    ...p.answers.map((a, i) => el("option", { value: String(i) }, a)),
+  );
+  const resolve = el("button", { className: "primary" }, "Resolve");
+  resolve.addEventListener("click", () => {
+    if (winner.value === "") return;
+    const text = p.answers[Number(winner.value)];
+    if (!confirm(`"${text}" won? The pot of ${stars(p.pot)} goes to everyone who picked it.`)) return;
+    act(`/api/predictions/${p.id}/resolve`, { winner: Number(winner.value) });
+  });
+  const cancel = el("button", { className: "danger", title: "End it without a result: every bet goes back" }, "Cancel");
+  cancel.addEventListener("click", () => {
+    if (confirm(`Cancel "${p.question}"? Everybody gets their points back.`)) act(`/api/predictions/${p.id}/cancel`);
+  });
+  return el(
+    "div",
+    { className: "game-card" },
+    el(
+      "div",
+      { className: "row" },
+      el("strong", {}, p.question),
+      el("span", { className: `badge ${STATE_KIND[p.state]}` }, STATE_TEXT[p.state]),
+    ),
+    el("p", { className: "hint" }, `${p.creator ? `Bought by ${p.creator}` : "Your question"} · pot ${stars(p.pot)} · ${p.bets.length} ${p.bets.length === 1 ? "bet" : "bets"}`),
+    pools(p),
+    el("div", { className: "row" }, lock, winner, resolve, cancel),
+  );
+}
+
+function historyRow(p: Prediction, open: boolean): HTMLElement {
+  const winner = p.winner !== null ? p.answers[p.winner] : null;
+  const summary = el(
+    "summary",
+    {},
+    el("span", { className: "game-q" }, p.question),
+    el("span", { className: `badge ${STATE_KIND[p.state]}` }, STATE_TEXT[p.state]),
+    el(
+      "span",
+      { className: "hint" },
+      ` ${p.creator ?? "you"} · ${winner ? `won: ${winner} · ` : ""}pot ${stars(p.pot)} · ${p.bets.length} ${p.bets.length === 1 ? "bettor" : "bettors"} · ${when(p.ended ?? p.created)}`,
+    ),
+  );
+  const got = (user: string) => p.payouts.find((x) => x.user === user)?.got ?? 0;
+  const table = el(
+    "table",
+    { className: "game-bets" },
+    el("tr", {}, el("th", {}, "Friend"), el("th", {}, "Answer"), el("th", {}, "Bet"), el("th", {}, "Got back")),
+    ...p.bets.map((b) =>
+      el(
+        "tr",
+        {},
+        el("td", {}, b.user),
+        el("td", {}, p.answers[b.answer] ?? "?"),
+        el("td", {}, stars(b.amount)),
+        el("td", {}, p.state === "refunded" ? `${stars(got(b.user))} (undone)` : stars(got(b.user))),
+      ),
+    ),
+  );
+  const parts: HTMLElement[] = [summary, pools(p)];
+  if (p.bets.length) parts.push(table);
+  if (p.shortfalls.length) {
+    parts.push(
+      el(
+        "p",
+        { className: "error" },
+        `Couldn't take back all winnings (already spent): ${p.shortfalls.map((s) => `${s.user} ${stars(s.missing)}`).join(", ")}.`,
+      ),
+    );
+  }
+  if (p.state === "resolved") {
+    const refund = el(
+      "button",
+      { className: "danger", title: "Stakes back, winnings taken back: everybody ends as if they never bet" },
+      "Refund",
+    );
+    refund.addEventListener("click", () => {
+      if (
+        confirm(
+          `Undo "${p.question}"? Everybody gets their stake back and winners lose their winnings (never below 0). This can't be undone.`,
+        )
+      ) {
+        act(`/api/predictions/${p.id}/refund`);
+      }
+    });
+    parts.push(el("div", { className: "row" }, refund));
+  }
+  const row = el("details", { className: "game-history-row", open }, ...parts);
+  row.dataset.id = String(p.id);
+  return row;
+}
+
+function showUsers(users: User[]) {
+  if (!users.length) {
+    usersList.replaceChildren(el("p", { className: "hint" }, "No accounts yet."));
+    return;
+  }
+  usersList.replaceChildren(
+    el(
+      "table",
+      { className: "game-users" },
+      el("tr", {}, el("th", {}, "Name"), el("th", {}, "Points"), el("th", {}, "May ask"), el("th", {}, "")),
+      ...users.map(userRow),
+    ),
+  );
+}
+
+function userRow(u: User): HTMLElement {
+  const name = encodeURIComponent(u.username);
+  const mayAsk = el("input", {
+    type: "checkbox",
+    checked: !u.blocked,
+    title: "Untick to stop this friend from buying questions",
+  });
+  mayAsk.addEventListener("change", () =>
+    act(`/api/users/${name}/blocked`, { blocked: !mayAsk.checked }, usersStatus),
+  );
+  const password = el("button", { title: "Set a new password (logs them out everywhere)" }, "Set password");
+  password.addEventListener("click", () => {
+    const value = prompt(`New password for ${u.username} (at least 4 characters):`);
+    if (value) act(`/api/users/${name}/password`, { password: value }, usersStatus);
+  });
+  const remove = el("button", { className: "danger" }, "Delete");
+  remove.addEventListener("click", async () => {
+    if (!confirm(`Delete ${u.username}'s account and their ${stars(u.points)}? This can't be undone.`)) return;
+    try {
+      await api("DELETE", `/api/users/${name}`);
+      usersStatus.textContent = "";
+    } catch (err) {
+      usersStatus.textContent = (err as Error).message;
+    }
+    shownUsers = "";
+    loadGame();
+  });
+  return el(
+    "tr",
+    {},
+    el(
+      "td",
+      {},
+      el("span", { className: `dot${u.online ? " online" : ""}`, title: u.online ? "Watching now" : "Not here" }),
+      u.username,
+      u.opted_out ? el("small", { className: "hint" }, " (predictions hidden)") : "",
+    ),
+    el("td", {}, stars(u.points)),
+    el("td", {}, mayAsk),
+    el("td", {}, el("div", { className: "game-user-actions" }, password, remove)),
+  );
+}

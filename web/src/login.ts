@@ -1,10 +1,5 @@
-// Login form and the friend's optional name, shared by the viewer page and
-// the Wrapped page.
-
-const NAME_COOKIE = "op_name";
-/** Cookies live at most 400 days in browsers. */
-const NAME_MAX_AGE = 400 * 24 * 3600;
-export const MAX_NAME = 24;
+// The login form, shared by the viewer page and the Wrapped page: the viewer
+// password Phil gave out, plus (optional) the friend's own account.
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -16,36 +11,40 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-/** The name this browser uses ("" if none). Only Phil's PC sees it. */
-export function getName(): string {
-  const entry = document.cookie.split("; ").find((c) => c.startsWith(`${NAME_COOKIE}=`));
-  if (!entry) return "";
-  try {
-    return decodeURIComponent(entry.slice(NAME_COOKIE.length + 1));
-  } catch {
-    return "";
-  }
-}
-
-/** Remembers the name for 400 days; an empty name forgets it. */
-export function setName(name: string) {
-  const value = name.trim().slice(0, MAX_NAME);
-  document.cookie = value
-    ? `${NAME_COOKIE}=${encodeURIComponent(value)}; Path=/; Max-Age=${NAME_MAX_AGE}; SameSite=Strict`
-    : `${NAME_COOKIE}=; Path=/; Max-Age=0; SameSite=Strict`;
+/** POSTs JSON to the viewer server; throws the server's error text. */
+export async function post<T = unknown>(path: string, body: unknown = {}): Promise<T> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `${res.status} ${res.statusText}`);
+  return data as T;
 }
 
 /** The password form, then `onSuccess`. `notice`: why the friend has to log in (again). */
 export function showLogin(app: HTMLElement, onSuccess: () => void, notice = "", button = "Watch") {
   const input = el("input", { type: "password", placeholder: "Password", autofocus: true });
-  const name = el("input", {
+  const username = el("input", {
     type: "text",
-    placeholder: "Your name (optional)",
-    value: getName(),
-    maxLength: MAX_NAME,
-    autocomplete: "name",
-    title: "Shown to Phil (who is watching) and in the yearly Wrapped. Stays on Phil's PC.",
+    placeholder: "Account name",
+    autocomplete: "username",
+    maxLength: 24,
   });
+  const accountPassword = el("input", {
+    type: "password",
+    placeholder: "Account password",
+    autocomplete: "current-password",
+  });
+  const account = el(
+    "details",
+    { className: "login-account" },
+    el("summary", {}, "Log in to your account (optional)"),
+    username,
+    accountPassword,
+    el("p", { className: "hint" }, "No account yet? Create one in the Account menu once you're in."),
+  );
   const error = el("p", { className: "error" }, notice);
   const form = el(
     "form",
@@ -53,24 +52,21 @@ export function showLogin(app: HTMLElement, onSuccess: () => void, notice = "", 
     el("h1", { className: "logo" }, el("img", { src: "/wordmark.svg", alt: "OnlyPhil" })),
     el("p", { className: "hint" }, "Enter the password Phil gave you."),
     input,
-    name,
+    account,
     el("button", { className: "primary", type: "submit" }, button),
     error,
   );
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     error.textContent = "";
-    const res = await fetch("/api/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: input.value }),
-    });
-    if (res.ok) {
-      setName(name.value);
+    try {
+      await post("/api/login", { password: input.value });
+      if (username.value.trim()) {
+        await post("/api/account/login", { username: username.value, password: accountPassword.value });
+      }
       onSuccess();
-    } else {
-      const body = await res.json().catch(() => ({}));
-      error.textContent = body.error ?? "Login failed.";
+    } catch (err) {
+      error.textContent = (err as Error).message || "Login failed.";
     }
   });
   app.replaceChildren(form);
