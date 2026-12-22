@@ -58,7 +58,9 @@ Viewers control their own layout. The streamer controls what is streamed.
 | `src/platform/test_pattern.rs`, `tone.rs` | Test sources outside Windows |
 | `src/platform/windows/` | Capture, encoder, browser, tray, autostart, self-test, watchdog |
 | `src/platform/windows/audio/` | Capture, sessions, routing (`route.rs`), local monitor |
+| `src/wrapped/` | Yearly stats: collector and file format (`mod.rs`), summary (`summary.rs`), sample data (`sample.rs`) |
 | `web/src/viewer.ts`, `web/src/control.ts` | Viewer page and control panel |
+| `web/src/login.ts`, `web/src/wrapped.ts` | Shared login form with the friend's name; the Wrapped slideshow |
 
 ## Signaling
 
@@ -76,6 +78,22 @@ JSON over the WebSocket `/api/ws` on the viewer port (session cookie required).
 | browser → server | `{type:"subscribe", streams:[ids]}` | Streams the viewer has open and not paused; others get no media. |
 | browser → server | `{type:"quality", stream, layer:"hi"\|"lo"}` | Layer per stream: the viewer's choice, or picked from the tile width with "Auto". |
 | browser → server | `{type:"direct_failed"}` | The direct connection didn't come up within 10 s or failed. |
+| browser → server | `{type:"name", name}` | The friend changed their name (`null`: none). The name at connect comes from the `op_name` cookie. |
+
+## Wrapped stats
+
+A collector task appends to `<data dir>/wrapped/<year>.jsonl` once per minute
+(`ONLY_PHIL_WRAPPED_INTERVAL_SECS` shortens it for development), but only while
+a stream runs or a viewer page is open, and only if `wrapped_collect` is on.
+Each line is JSON tagged by `k`: `min` (`ts` Unix seconds, `tz` the PC's UTC
+offset in minutes, `s` seconds covered, `streams` with `label`, viewer names and
+relay count, `online` names, `bytes` sent directly, `frames` encoded), `start`,
+`end` and `rename` (streams seen at a tick), and `exit` (written by the watchdog
+after an unexpected exit). Labels are the stream's name, else the browser host
+or the program name, never window titles. `GET /api/wrapped?year=` (viewer login
+required) reads the file and returns the summary; evenings run from 06:00 to
+06:00 local time, and a pause of 10 minutes ends a session. `?sample=1` returns
+deterministic made-up data.
 
 ## Control panel safety
 

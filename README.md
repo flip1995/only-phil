@@ -11,7 +11,9 @@ Each friend arranges the streams the way they like.
 ## For friends: watching
 
 1. Open the link you got (for example `https://stream.example.com`).
-2. Enter the password and click **Watch**.
+2. Enter the password and click **Watch**. You can also enter your name: Phil
+   then sees who is watching, and it shows up in the yearly Wrapped. Your
+   browser remembers it; change it later under **Streams ▾**.
 3. Streams appear by themselves. Arrange them:
    - **Drag** a stream's tab to put it next to, above or below another one.
    - **Drag the borders** between streams to resize them.
@@ -36,6 +38,10 @@ If a stream lags, click **Stats** at the top (or press **D**). It shows what
 your browser measures (bitrate, frames, packet loss, round trip) with graphs of
 the last 3 minutes, and a guess whether your network, your device or Phil's PC
 is the cause. **Export JSON** saves the numbers to send to Phil.
+
+**Wrapped** (at `/wrapped`, or the button at the top if Phil turned it on)
+looks back at Phil's year: hours streamed, top streams, peak night, who watched
+the most.
 
 ---
 
@@ -143,8 +149,8 @@ Each stream in the control panel has these settings:
 
 - **🔈 and the slider:** mute or turn down the stream **for you only**. Your
   friends still hear it. This needs VB-CABLE.
-- **👁 N watching:** how many friends have the stream open right now. The top
-  of the control panel shows how many friends are online.
+- **👁 N watching:** who has the stream open right now (friends who gave no
+  name are "someone"). The top of the control panel shows who is online.
 - **Name:** what your friends see on the stream's tab. Press Enter to save.
   Leave it empty to show the window title.
 - **Sound from:** where the stream's sound comes from. *Automatic* takes the
@@ -162,6 +168,18 @@ windows is fine.
 example, 5 friends watching 3 streams at 6 Mbit/s need 90 Mbit/s of upload.
 Lower the quality or use the [Cloudflare relay](#optional-cloudflare-relay)
 if that's too much.
+
+#### Wrapped: your year in numbers
+
+While you stream, only-phil writes one small line per minute: what is streamed
+(the stream's name, else the app or site, never window titles) and who watches
+(the names friends entered). It stays on your PC in
+`%LOCALAPPDATA%\only-phil\wrapped`, one file per year (a few MB at most).
+`/wrapped` on the viewer page turns it into a slideshow for you and your
+friends.
+
+Under **Wrapped** in the control panel you can turn collecting off, show friends
+a **Wrapped** button, preview the page with made-up data, and delete a year.
 
 #### Stream browser: extensions and logins
 

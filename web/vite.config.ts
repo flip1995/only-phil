@@ -9,6 +9,7 @@ export default defineConfig({
       input: {
         viewer: resolve(import.meta.dirname, "index.html"),
         control: resolve(import.meta.dirname, "control.html"),
+        wrapped: resolve(import.meta.dirname, "wrapped.html"),
       },
     },
   },
