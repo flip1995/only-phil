@@ -772,9 +772,70 @@ a.button:hover {
   max-width: 420px;
 }
 
-.sound-from .stream-name {
+.sound-from .combo {
   flex: 1 1 240px;
   max-width: 420px;
+}
+
+/* A text field with a dropdown of earlier names (see nameCombo). */
+.combo {
+  position: relative;
+  display: flex;
+}
+
+.combo input {
+  flex: 1;
+  min-width: 0;
+  padding-right: 30px;
+}
+
+.combo-toggle {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 2px 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+}
+
+.combo-toggle:hover {
+  color: var(--text);
+}
+
+.combo-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 300;
+  max-height: 220px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+.combo-list li {
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.combo-list li.active,
+.combo-list li:hover {
+  background: var(--border);
+}
+
+.combo-list li.combo-empty {
+  color: var(--muted);
+  cursor: default;
+  background: none;
 }
 
 .badge.warning {

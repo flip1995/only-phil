@@ -431,9 +431,8 @@ function askStreamName(sourceTitle: string): Promise<string | null> {
       className: "stream-name",
       placeholder: "e.g. Darts, Bundesliga, Movie night",
       maxLength: 60,
-      autocomplete: "off",
     });
-    input.setAttribute("list", streamNames.id);
+    const combo = nameCombo(input, () => {});
     const cancel = el("button", { type: "button" }, "Cancel");
     const form = el(
       "form",
@@ -444,7 +443,7 @@ function askStreamName(sourceTitle: string): Promise<string | null> {
         { className: "hint" },
         `Your friends see this name, and Wrapped counts it. Pick an earlier name to keep it the same. Empty: "${shorten(sourceTitle, 40)}".`,
       ),
-      input,
+      combo,
       el(
         "div",
         { className: "row dialog-actions" },
@@ -472,6 +471,8 @@ function askStreamName(sourceTitle: string): Promise<string | null> {
     });
     document.body.append(dialog);
     input.focus();
+    // Show the earlier names right away (also if the focus event didn't fire).
+    input.dispatchEvent(new Event("focus"));
   });
 }
 
@@ -741,7 +742,7 @@ async function loadStreams() {
     names: string[];
   }>("GET", "/api/streams");
   // Earlier stream names, offered by every name field.
-  streamNames.replaceChildren(...usedNames.map((n) => el("option", { value: n })));
+  knownNames = usedNames;
   const count = online.length === 1 ? "1 friend" : `${online.length} friends`;
   onlineText.textContent = ` · ${count} online${online.length ? `: ${names(online)}` : ""}`;
   showViewerCounts(streams);
@@ -840,8 +841,82 @@ function streamRow(stream: Stream) {
 
 /** The stream's name on the viewers' tabs. Empty: the window title. */
 /** The names given to streams before (newest first), for the name fields. */
-const streamNames = el("datalist", { id: "stream-names" });
-document.body.append(streamNames);
+let knownNames: string[] = [];
+
+/**
+ * A text field with a dropdown (▾) of earlier stream names: click the arrow
+ * or the field to see them all, type to filter, arrow keys + Enter or a click
+ * to pick. Built by hand: the browser's own <datalist> shows no dropdown in
+ * Firefox. `onPick` runs after a name was picked from the list.
+ */
+function nameCombo(input: HTMLInputElement, onPick: () => void): HTMLElement {
+  input.autocomplete = "off";
+  const list = el("ul", { className: "combo-list", hidden: true });
+  const toggle = el("button", { type: "button", className: "combo-toggle", title: "Earlier names", tabIndex: -1 }, "▾");
+  let items: HTMLLIElement[] = [];
+  let active = -1;
+  const highlight = (i: number) => {
+    active = i;
+    items.forEach((li, n) => li.classList.toggle("active", n === i));
+    items[i]?.scrollIntoView({ block: "nearest" });
+  };
+  const pick = (name: string) => {
+    input.value = name;
+    close();
+    onPick();
+  };
+  const open = (all: boolean) => {
+    const text = input.value.trim().toLowerCase();
+    const names = all || !text ? knownNames : knownNames.filter((n) => n.toLowerCase().includes(text));
+    items = names.map((name) => {
+      const li = el("li", {}, name);
+      // mousedown, not click: runs before the field loses focus.
+      li.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        pick(name);
+      });
+      return li;
+    });
+    list.replaceChildren(
+      ...(items.length
+        ? items
+        : [el("li", { className: "combo-empty" }, knownNames.length ? "No earlier name matches." : "No earlier names yet.")]),
+    );
+    list.hidden = false;
+    highlight(-1);
+  };
+  const close = () => {
+    list.hidden = true;
+    active = -1;
+  };
+  toggle.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    if (list.hidden) {
+      input.focus();
+      open(true);
+    } else close();
+  });
+  input.addEventListener("focus", () => open(true));
+  input.addEventListener("input", () => open(false));
+  input.addEventListener("blur", close);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (list.hidden) open(true);
+      const n = items.length;
+      if (n) highlight(e.key === "ArrowDown" ? (active + 1) % n : (active - 1 + n) % n);
+    } else if (e.key === "Enter" && !list.hidden && active >= 0) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      pick(items[active].textContent ?? "");
+    } else if (e.key === "Escape" && !list.hidden) {
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      close();
+    }
+  });
+  return el("div", { className: "combo" }, input, toggle, list);
+}
 
 function namePicker(stream: Stream) {
   const input = el("input", {
@@ -852,7 +927,6 @@ function namePicker(stream: Stream) {
     title:
       "The name your friends see on this stream's tab (and in Wrapped). Pick an earlier name to keep it consistent. Leave empty to use the window title.",
   });
-  input.setAttribute("list", streamNames.id);
   const status = el("span", { className: "hint" });
   let saved = stream.name ?? "";
   const save = async () => {
@@ -869,12 +943,9 @@ function namePicker(stream: Stream) {
       status.textContent = String((err as Error).message);
     }
   };
-  input.addEventListener("change", save);
   // Picking an earlier name from the list saves it right away.
-  input.addEventListener("input", (e) => {
-    const kind = (e as InputEvent).inputType;
-    if (kind === undefined || kind === "insertReplacementText") save();
-  });
+  const combo = nameCombo(input, () => void save());
+  input.addEventListener("change", save);
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") save();
     if (e.key === "Escape") {
@@ -886,7 +957,7 @@ function namePicker(stream: Stream) {
     "div",
     { className: "sound-from name" },
     el("span", { className: "hint" }, "Name"),
-    input,
+    combo,
     status,
   );
 }
