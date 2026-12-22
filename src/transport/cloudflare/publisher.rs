@@ -197,6 +197,9 @@ impl Publisher {
     }
 
     fn handle_event(&mut self, event: Event) -> anyhow::Result<()> {
+        if let Event::IceConnectionStateChange(state) = &event {
+            tracing::info!(?state, "Cloudflare relay: network check");
+        }
         match event {
             Event::Connected => {
                 tracing::info!("Cloudflare relay: publisher connected");
@@ -238,6 +241,40 @@ impl Publisher {
             self.rtc.handle_input(input)?;
         }
         Ok(())
+    }
+
+    /// Cloudflare's addresses from its answer. str0m's SDP parser drops
+    /// candidate lines it doesn't understand without a word, which leaves the
+    /// connection nothing to check (the relay then fails with a DTLS
+    /// timeout). So they are logged and read here as well; adding one str0m
+    /// already knows is harmless.
+    fn add_answer_candidates(&mut self, sdp: &str) {
+        let summary: Vec<&str> = sdp
+            .lines()
+            .map(str::trim)
+            .filter(|l| {
+                l.starts_with("a=candidate:")
+                    || l.starts_with("a=setup:")
+                    || *l == "a=ice-lite"
+                    || l.starts_with("c=")
+            })
+            .collect();
+        tracing::info!("Cloudflare relay: answer {}", summary.join(" | "));
+        let mut added = 0;
+        for line in sdp.lines() {
+            for addr in candidate_addrs(line) {
+                match Candidate::host(addr, "udp") {
+                    Ok(candidate) => {
+                        self.rtc.add_remote_candidate(candidate);
+                        added += 1;
+                    }
+                    Err(e) => tracing::debug!("Cloudflare relay: skipped candidate {addr}: {e}"),
+                }
+            }
+        }
+        if added == 0 {
+            tracing::warn!("Cloudflare relay: the answer has no usable address");
+        }
     }
 
     fn request_all_keyframes(&self) {
@@ -378,11 +415,13 @@ impl Publisher {
     }
 
     fn finish(&mut self, pending: Pending, answer: &str) -> anyhow::Result<()> {
-        let answer = SdpAnswer::from_sdp_string(answer).context("invalid SDP from Cloudflare")?;
+        let sdp = answer;
+        let answer = SdpAnswer::from_sdp_string(sdp).context("invalid SDP from Cloudflare")?;
         self.rtc
             .sdp_api()
             .accept_answer(pending.offer, answer)
             .context("Cloudflare's SDP answer was not accepted")?;
+        self.add_answer_candidates(sdp);
         match pending.change {
             Change::Remove(ids) => {
                 for id in ids {
@@ -441,5 +480,58 @@ impl Publisher {
         if let Err(e) = writer.write(pt, Instant::now(), time, packet.data.clone()) {
             tracing::debug!("relay: failed to write media: {e}");
         }
+    }
+}
+
+/// The UDP addresses of one SDP `a=candidate:` line, read leniently: any case,
+/// extra fields, and a host name instead of an IP address (resolved here).
+fn candidate_addrs(line: &str) -> Vec<SocketAddr> {
+    use std::net::ToSocketAddrs as _;
+    let Some(rest) = line.trim().strip_prefix("a=candidate:") else {
+        return Vec::new();
+    };
+    // foundation component transport priority address port typ kind …
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let [_, component, transport, _, address, port, ..] = fields[..] else {
+        return Vec::new();
+    };
+    let Ok(port) = port.parse::<u16>() else {
+        return Vec::new();
+    };
+    if component != "1" || !transport.eq_ignore_ascii_case("udp") {
+        return Vec::new();
+    }
+    if let Ok(ip) = address.parse::<std::net::IpAddr>() {
+        return vec![SocketAddr::new(ip, port)];
+    }
+    (address, port)
+        .to_socket_addrs()
+        .map(|addrs| addrs.collect())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_lines_are_read_leniently() {
+        let v4 = "a=candidate:1 1 udp 2130706431 162.159.207.1 3478 typ host";
+        assert_eq!(
+            candidate_addrs(v4),
+            vec!["162.159.207.1:3478".parse().unwrap()]
+        );
+        let v6 = "a=candidate:2 1 UDP 2130706431 2606:4700::1 3478 typ host generation 0 foo bar\r";
+        assert_eq!(
+            candidate_addrs(v6),
+            vec!["[2606:4700::1]:3478".parse().unwrap()]
+        );
+        let named = "a=candidate:3 1 udp 1 localhost 3478 typ host";
+        assert!(!candidate_addrs(named).is_empty());
+        assert!(
+            candidate_addrs("a=candidate:4 1 tcp 1 10.0.0.1 9 typ host tcptype passive").is_empty()
+        );
+        assert!(candidate_addrs("a=candidate:5 2 udp 1 10.0.0.1 9 typ host").is_empty());
+        assert!(candidate_addrs("a=setup:passive").is_empty());
     }
 }
