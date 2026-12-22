@@ -32,6 +32,11 @@ tap to bring them back. If the browser asks, click **🔊 Click to start the sou
 
 Your layout and settings are saved in your browser. Nobody else sees them.
 
+If a stream lags, click **Stats** at the top (or press **D**). It shows what
+your browser measures (bitrate, frames, packet loss, round trip) with graphs of
+the last 3 minutes, and a guess whether your network, your device or Phil's PC
+is the cause. **Export JSON** saves the numbers to send to Phil.
+
 ---
 
 ## For the streamer

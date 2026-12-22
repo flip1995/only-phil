@@ -10,6 +10,7 @@ import {
   type IWatermarkRenderer,
 } from "dockview-core";
 import "./generated/dockview.css";
+import { Stats } from "./stats";
 import "./style.css";
 
 type Layer = "hi" | "lo";
@@ -166,6 +167,9 @@ class Viewer {
   /** The "no panel open" messages dockview currently shows. */
   watermarks = new Set<HTMLElement>();
   soundBanner?: HTMLButtonElement;
+  /** Received track (MediaStreamTrack.id) → stream, for the Stats panel. */
+  trackStreams = new Map<string, number>();
+  stats?: Stats;
 
   start() {
     const dock = el("div", { className: "dock" });
@@ -180,6 +184,14 @@ class Viewer {
       return button;
     });
     const fullscreen = el("button", { title: "Fullscreen" }, "⛶");
+    const stats = this.createStats();
+    const statsButton = el("button", { title: "Stats: why does it lag? (D)" }, "Stats");
+    statsButton.addEventListener("click", () => stats.toggle());
+    document.addEventListener("keydown", (e) => {
+      const target = e.target as HTMLElement | null;
+      const typing = target?.closest("input, textarea, select, [contenteditable]");
+      if (e.key.toLowerCase() === "d" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) stats.toggle();
+    });
     fullscreen.addEventListener("click", () => {
       if (document.fullscreenElement) document.exitFullscreen();
       else document.documentElement.requestFullscreen();
@@ -191,9 +203,10 @@ class Viewer {
       el("img", { className: "brand", src: "/wordmark.svg", alt: "OnlyPhil" }),
       ...presets,
       el("details", { className: "menu" }, el("summary", {}, "Streams ▾"), this.streamsMenu),
+      statsButton,
       fullscreen,
     );
-    this.root = el("div", { className: "viewer" }, dock, toolbar);
+    this.root = el("div", { className: "viewer" }, dock, toolbar, stats.element);
     app.replaceChildren(this.root);
     this.setupAutoHide();
 
@@ -218,6 +231,22 @@ class Viewer {
 
     this.connect();
     (window as unknown as { onlyPhil: Viewer }).onlyPhil = this;
+  }
+
+  /** The Stats panel, reading this viewer's connection and tiles. */
+  createStats(): Stats {
+    this.stats = new Stats({
+      pc: () => this.pc,
+      mode: () => this.mode,
+      streamOfTrack: (id) => this.trackStreams.get(id),
+      streamTitle: (s) => this.streams.get(s)?.title ?? `Stream ${s}`,
+      openStreams: () => this.openStreams(),
+      userPaused: (s) => this.userPaused.has(s),
+      sourcePaused: (s) => this.paused.get(s),
+      video: (s) => this.panels.get(s)?.videoElement,
+      layer: (s) => this.layers.get(s),
+    });
+    return this.stats;
   }
 
   /** Shows the overlays on any input; hides them (and the cursor) after IDLE_MS. */
@@ -314,6 +343,7 @@ class Viewer {
     this.closePeer();
     this.mode = kind;
     this.trackMap.clear();
+    this.trackStreams.clear();
     this.media.clear();
     this.directFailedSent = false;
     if (kind === "relay") this.hideError();
@@ -326,6 +356,7 @@ class Viewer {
         // Relay: the SFU picks its own stream ids; group tracks ourselves.
         const old = this.media.get(mapped.stream)?.getTracks() ?? [];
         const ms = new MediaStream([...old.filter((t) => t.kind !== event.track.kind), event.track]);
+        this.trackStreams.set(event.track.id, mapped.stream);
         this.media.set(mapped.stream, ms);
         this.panels.get(mapped.stream)?.attach(ms);
         return;
@@ -333,6 +364,7 @@ class Viewer {
       const ms = event.streams[0];
       if (!ms) return;
       const stream = Number(ms.id.replace(/^s/, ""));
+      this.trackStreams.set(event.track.id, stream);
       this.media.set(stream, ms);
       this.panels.get(stream)?.attach(ms);
     };
@@ -352,10 +384,12 @@ class Viewer {
   directFailed() {
     if (this.mode !== "direct" || this.directFailedSent) return;
     this.directFailedSent = true;
+    this.stats?.log("Direct connection failed; asking for the Cloudflare relay");
     this.send({ type: "direct_failed" });
   }
 
   showError(message: string) {
+    this.stats?.log(`Error: ${message}`);
     if (!this.errorBanner) {
       this.errorBanner = el("div", { className: "error-banner" });
       app.querySelector(".viewer")?.prepend(this.errorBanner);
@@ -573,6 +607,7 @@ class Viewer {
     const layer: Layer =
       choice !== "auto" ? choice : width !== undefined && width < LO_WIDTH ? "lo" : "hi";
     if (this.layers.get(stream) === layer) return;
+    this.stats?.log(`${this.streams.get(stream)?.title ?? `Stream ${stream}`}: quality ${layer === "hi" ? "High" : "Low"}`);
     this.layers.set(stream, layer);
     this.send({ type: "quality", stream, layer });
   }
@@ -636,6 +671,10 @@ class StreamPanel implements IContentRenderer {
   private stream = 0;
   private title = "";
   private onFullscreenChange = () => this.showFullscreen();
+
+  get videoElement(): HTMLVideoElement {
+    return this.video;
+  }
 
   constructor(private viewer: Viewer) {
     this.element.append(
@@ -736,12 +775,14 @@ class StreamPanel implements IContentRenderer {
       this.still.hidden = false;
     }
     this.video.pause();
+    this.viewer.stats?.log(`${this.title}: paused by you`);
     this.viewer.userPaused.add(this.stream);
     this.viewer.sendSubscribe();
     this.showUserPaused();
   }
 
   unpause() {
+    this.viewer.stats?.log(`${this.title}: resumed`);
     this.viewer.userPaused.delete(this.stream);
     // Subscribing again makes the server start with a keyframe.
     this.viewer.sendSubscribe();
