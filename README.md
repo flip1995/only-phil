@@ -164,7 +164,8 @@ Each stream in the control panel has these settings:
   friends still hear it. This needs VB-CABLE.
 - **👁 N watching:** who has the stream open right now (friends without an
   account are "someone"). The top of the control panel shows who is online.
-- **Name:** what your friends see on the stream's tab. Press Enter to save.
+- **Name:** what your friends see on the stream's tab (and what Wrapped counts).
+  Type a name and press Enter, or pick one you used before from the list.
   Leave it empty to show the window title.
 - **Sound from:** where the stream's sound comes from. *Automatic* takes the
   window's app. If the sound is missing or wrong, pick the right app. ♪ marks

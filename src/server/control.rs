@@ -122,12 +122,28 @@ async fn streams(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(json!({
         "streams": state.registry.details(),
         "online": state.registry.online(),
+        "names": state.settings.get().stream_names,
     }))
 }
 
 #[derive(Deserialize)]
 struct AddStream {
     source: SourceSpec,
+    /// What viewers (and Wrapped) call it; empty or missing: the source's title.
+    #[serde(default)]
+    name: String,
+}
+
+/// Remembers a stream name for the dashboard's list and returns the spelling
+/// to use (an earlier name wins over a different case).
+fn remembered_name(state: &AppState, name: &str) -> String {
+    match state.settings.update(|s| s.remember_stream_name(name)) {
+        Ok(name) => name,
+        Err(e) => {
+            tracing::warn!("couldn't remember the stream name: {e:#}");
+            name.trim().to_owned()
+        }
+    }
 }
 
 async fn add_stream(State(state): State<AppState>, Json(req): Json<AddStream>) -> Response {
@@ -135,7 +151,14 @@ async fn add_stream(State(state): State<AppState>, Json(req): Json<AddStream>) -
         let title = platform::title_of(&req.source)
             .ok_or_else(|| anyhow::anyhow!("this source is no longer available"))?;
         let quality = state.settings.get().stream_quality;
-        state.registry.add(req.source, title, quality)
+        let mut info = state.registry.add(req.source, title, quality)?;
+        let name = remembered_name(&state, &req.name);
+        if !name.is_empty()
+            && let Some(title) = state.registry.rename(info.id, &name)
+        {
+            info.title = title;
+        }
+        Ok::<_, anyhow::Error>(info)
     })
     .await;
     match result {
@@ -298,7 +321,8 @@ async fn rename_stream(
     Path(id): Path<StreamId>,
     Json(req): Json<RenameStream>,
 ) -> Response {
-    match state.registry.rename(id, &req.name) {
+    let name = remembered_name(&state, &req.name);
+    match state.registry.rename(id, &name) {
         Some(title) => Json(json!({ "title": title })).into_response(),
         None => error(StatusCode::NOT_FOUND, "no such stream"),
     }

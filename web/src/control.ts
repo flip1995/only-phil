@@ -404,10 +404,12 @@ async function addStream(button: HTMLButtonElement) {
   const spec = { ...source.spec };
   if (spec.kind === "browser" && urlInput.value.trim()) spec.url = urlInput.value.trim();
   if (spec.kind === "browser" && proxyConfigured && useProxyBox.checked) spec.proxy = true;
+  const name = await askStreamName(source.title);
+  if (name === null) return;
   button.disabled = true;
   button.textContent = "Starting…";
   try {
-    await api("POST", "/api/streams", { source: spec });
+    await api("POST", "/api/streams", { source: spec, name });
     urlInput.value = "";
     await loadStreams();
     await loadSources();
@@ -417,6 +419,60 @@ async function addStream(button: HTMLButtonElement) {
     button.disabled = false;
     button.textContent = "Add stream";
   }
+}
+
+/**
+ * Asks what the new stream is called (offering earlier names), so the same
+ * show keeps one name in Wrapped. Resolves to "" to skip, null to cancel.
+ */
+function askStreamName(sourceTitle: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const input = el("input", {
+      className: "stream-name",
+      placeholder: "e.g. Darts, Bundesliga, Movie night",
+      maxLength: 60,
+      autocomplete: "off",
+    });
+    input.setAttribute("list", streamNames.id);
+    const cancel = el("button", { type: "button" }, "Cancel");
+    const form = el(
+      "form",
+      { className: "dialog-box" },
+      el("h3", {}, "What are you streaming?"),
+      el(
+        "p",
+        { className: "hint" },
+        `Your friends see this name, and Wrapped counts it. Pick an earlier name to keep it the same. Empty: "${shorten(sourceTitle, 40)}".`,
+      ),
+      input,
+      el(
+        "div",
+        { className: "row dialog-actions" },
+        cancel,
+        el("button", { className: "primary", type: "submit" }, "Add stream"),
+      ),
+    );
+    const dialog = el("div", { className: "dialog" }, form);
+    const done = (value: string | null) => {
+      dialog.remove();
+      document.removeEventListener("keydown", onKey);
+      resolve(value);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") done(null);
+    };
+    cancel.addEventListener("click", () => done(null));
+    dialog.addEventListener("click", (e) => {
+      if (e.target === dialog) done(null);
+    });
+    document.addEventListener("keydown", onKey);
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      done(input.value.trim());
+    });
+    document.body.append(dialog);
+    input.focus();
+  });
 }
 
 async function loadAudioSessions() {
@@ -679,10 +735,13 @@ async function loadAudioSupport() {
 let shownStreams = "";
 
 async function loadStreams() {
-  const { streams, online } = await api<{ streams: Stream[]; online: (string | null)[] }>(
-    "GET",
-    "/api/streams",
-  );
+  const { streams, online, names: usedNames } = await api<{
+    streams: Stream[];
+    online: (string | null)[];
+    names: string[];
+  }>("GET", "/api/streams");
+  // Earlier stream names, offered by every name field.
+  streamNames.replaceChildren(...usedNames.map((n) => el("option", { value: n })));
   const count = online.length === 1 ? "1 friend" : `${online.length} friends`;
   onlineText.textContent = ` · ${count} online${online.length ? `: ${names(online)}` : ""}`;
   showViewerCounts(streams);
@@ -780,14 +839,20 @@ function streamRow(stream: Stream) {
 }
 
 /** The stream's name on the viewers' tabs. Empty: the window title. */
+/** The names given to streams before (newest first), for the name fields. */
+const streamNames = el("datalist", { id: "stream-names" });
+document.body.append(streamNames);
+
 function namePicker(stream: Stream) {
   const input = el("input", {
     className: "stream-name",
     value: stream.name ?? "",
     placeholder: stream.source_title,
     maxLength: 60,
-    title: "The name your friends see on this stream's tab. Leave empty to use the window title.",
+    title:
+      "The name your friends see on this stream's tab (and in Wrapped). Pick an earlier name to keep it consistent. Leave empty to use the window title.",
   });
+  input.setAttribute("list", streamNames.id);
   const status = el("span", { className: "hint" });
   let saved = stream.name ?? "";
   const save = async () => {
@@ -805,6 +870,11 @@ function namePicker(stream: Stream) {
     }
   };
   input.addEventListener("change", save);
+  // Picking an earlier name from the list saves it right away.
+  input.addEventListener("input", (e) => {
+    const kind = (e as InputEvent).inputType;
+    if (kind === undefined || kind === "insertReplacementText") save();
+  });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") save();
     if (e.key === "Escape") {
