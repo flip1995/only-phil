@@ -17,6 +17,7 @@ mod net;
 mod platform;
 mod server;
 mod transport;
+mod wrapped;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -129,6 +130,8 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
         dyndns,
     };
 
+    wrapped::start_collector(settings.clone(), registry.clone());
+
     if current.web_access == WebAccess::DynDns {
         start_https(&state, &settings);
     }
@@ -208,6 +211,13 @@ async fn dispatch_media(
     relay_tx: broadcast::Sender<media::MediaPacket>,
 ) {
     while let Some(packet) = media_rx.recv().await {
+        if let media::Payload::Video {
+            layer: media::Layer::Hi,
+            ..
+        } = packet.payload
+        {
+            wrapped::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if relay_tx.receiver_count() > 0 {
             let _ = relay_tx.send(packet.clone());
         }

@@ -28,6 +28,8 @@ pub fn router(state: AppState, port: u16) -> Router {
         .route("/api/streams/{id}/audio-source", post(set_audio_source))
         .route("/api/streams/{id}/quality", post(set_quality))
         .route("/api/streams/{id}/name", post(rename_stream))
+        .route("/api/wrapped", get(wrapped_years))
+        .route("/api/wrapped/{year}", delete(delete_wrapped_year))
         .route("/api/audio-sessions", get(audio_sessions))
         .route("/api/password", post(set_password))
         .route("/api/settings", get(settings).post(update_settings))
@@ -148,6 +150,30 @@ async fn set_quality(
         tracing::warn!("couldn't remember the stream quality: {e:#}");
     }
     Json(json!({ "quality": quality })).into_response()
+}
+
+/// Years with Wrapped data, and their file sizes.
+async fn wrapped_years(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let dir = crate::wrapped::dir(&state.settings);
+    let years: Vec<_> = crate::wrapped::years(&dir)
+        .into_iter()
+        .map(|year| {
+            let bytes = std::fs::metadata(dir.join(format!("{year}.jsonl"))).map_or(0, |m| m.len());
+            json!({ "year": year, "bytes": bytes })
+        })
+        .collect();
+    Json(json!({ "years": years, "folder": dir.display().to_string() }))
+}
+
+async fn delete_wrapped_year(State(state): State<AppState>, Path(year): Path<i32>) -> Response {
+    let dir = crate::wrapped::dir(&state.settings);
+    match crate::wrapped::delete_year(&dir, year) {
+        Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("Couldn't delete it: {e}"),
+        ),
+    }
 }
 
 #[derive(Deserialize)]

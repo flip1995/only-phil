@@ -17,6 +17,8 @@ type Stream = {
   quality: StreamQuality;
   /** Viewer pages that have this stream open. */
   viewers: number;
+  /** Their names (null: no name given). */
+  viewer_names: (string | null)[];
 };
 type StreamQuality = {
   resolution: "720p" | "1080p" | "1440p" | "source";
@@ -48,6 +50,8 @@ type Settings = {
     monthly_limit_gb: number;
     billing_cycle_day: number;
   };
+  wrapped_collect: boolean;
+  wrapped_button: boolean;
 };
 type TunnelStatus = {
   state: "off" | "downloading" | "connecting" | "connected" | "error";
@@ -165,6 +169,7 @@ quitButton.addEventListener("click", async () => {
   );
 });
 const profileSection = el("section", { hidden: true });
+const wrappedSection = el("section");
 // "Start with Windows" (only shown where it exists).
 const appSection = el("section", { hidden: true });
 const autostartBox = el("input", { type: "checkbox" });
@@ -223,6 +228,7 @@ function render() {
       profileSection,
       el("section", {}, el("h2", {}, "Viewer password"), passwordForm, passwordStatus),
       appSection,
+      wrappedSection,
       el("section", {}, el("h2", {}, "Web access"), webForm, webStatus, webSaved),
       el("section", {}, el("h2", {}, "Streaming"), streamingForm, streamingSaved),
       el("section", {}, el("h2", {}, "Cloudflare"), cloudflareForm, usageCard, cloudflareSaved),
@@ -669,11 +675,12 @@ async function loadAudioSupport() {
 let shownStreams = "";
 
 async function loadStreams() {
-  const { streams, online } = await api<{ streams: Stream[]; online: number }>(
+  const { streams, online } = await api<{ streams: Stream[]; online: (string | null)[] }>(
     "GET",
     "/api/streams",
   );
-  onlineText.textContent = ` · ${online === 1 ? "1 friend" : `${online} friends`} online`;
+  const count = online.length === 1 ? "1 friend" : `${online.length} friends`;
+  onlineText.textContent = ` · ${count} online${online.length ? `: ${names(online)}` : ""}`;
   showViewerCounts(streams);
   // Don't throw away a name that is being typed.
   if (document.activeElement?.classList.contains("stream-name")) return;
@@ -693,11 +700,19 @@ async function loadStreams() {
   showViewerCounts(streams);
 }
 
+/** "Max, Anna, someone": friends who gave no name are "someone". */
+function names(list: (string | null)[]): string {
+  const named = list.filter((n): n is string => !!n);
+  const unnamed = list.length - named.length;
+  const rest = unnamed === 0 ? [] : [unnamed === 1 ? "someone" : `${unnamed} others`];
+  return [...named, ...rest].join(", ");
+}
+
 /** Viewer counts change often: they don't re-render the rows. */
 function showViewerCounts(streams: Stream[]) {
   for (const s of streams) {
     const count = viewerCounts.get(s.id);
-    if (count) count.textContent = `👁 ${s.viewers} watching`;
+    if (count) count.textContent = `👁 ${s.viewers} watching${s.viewers ? `: ${names(s.viewer_names)}` : ""}`;
   }
 }
 
@@ -1225,6 +1240,7 @@ profileSection.append(
   proxyForm,
 );
 render();
+loadWrapped();
 loadStatus();
 loadStreamProfile();
 loadAutostart();
@@ -1234,3 +1250,72 @@ loadAudioSessions();
 loadSettings().then(loadNetwork);
 setInterval(loadStreams, 5000);
 setInterval(loadNetwork, 3000);
+
+// ---------- Wrapped ----------
+
+/** The yearly look back: what is collected, the friends' button, the data. */
+async function loadWrapped() {
+  const [{ settings: st }, data] = await Promise.all([
+    api<{ settings: Settings }>("GET", "/api/settings"),
+    api<{ years: { year: number; bytes: number }[]; folder: string }>("GET", "/api/wrapped"),
+  ]).catch((e: Error) => {
+    wrappedSection.replaceChildren(el("h2", {}, "Wrapped"), el("p", { className: "error" }, e.message));
+    throw e;
+  });
+  const status = el("p", { className: "hint" });
+  const toggle = (key: "wrapped_collect" | "wrapped_button", label: string) => {
+    const box = el("input", { type: "checkbox", checked: st[key] });
+    box.addEventListener("change", async () => {
+      box.disabled = true;
+      try {
+        await api("POST", "/api/settings", { [key]: box.checked });
+        status.textContent = "Saved.";
+      } catch (err) {
+        box.checked = !box.checked;
+        status.textContent = String((err as Error).message);
+      } finally {
+        box.disabled = false;
+      }
+    });
+    return el("label", { className: "row" }, box, label);
+  };
+  const base = `http://127.0.0.1:${st.viewer_port}/wrapped`;
+  const link = (href: string, text: string) => el("a", { href, target: "_blank", rel: "noopener" }, text);
+  const years = data.years.map(({ year, bytes }) => {
+    const remove = el("button", { className: "danger", title: `Delete everything collected in ${year}` }, "Delete");
+    remove.addEventListener("click", async () => {
+      if (!confirm(`Delete all Wrapped stats of ${year}? This can't be undone.`)) return;
+      await api("DELETE", `/api/wrapped/${year}`).catch((e: Error) => (status.textContent = e.message));
+      loadWrapped();
+    });
+    return el(
+      "div",
+      { className: "row wrapped-year" },
+      el("span", {}, `${year}`),
+      el("small", { className: "hint" }, `${Math.max(1, Math.round(bytes / 1024))} KB`),
+      link(`${base}?year=${year}`, "Open"),
+      remove,
+    );
+  });
+  wrappedSection.replaceChildren(
+    el("h2", {}, "Wrapped"),
+    el(
+      "p",
+      { className: "hint" },
+      "A look back at the year: hours streamed, top streams, peak night, your most loyal friends. " +
+        "Everything stays on this PC; friends see it on the viewer page at /wrapped.",
+    ),
+    toggle("wrapped_collect", "Collect stats on this PC (one small line per minute while streaming)"),
+    toggle("wrapped_button", "Show friends a Wrapped button on the viewer page"),
+    el(
+      "p",
+      { className: "row" },
+      link(base, "Open Wrapped"),
+      el("span", { className: "hint" }, " · "),
+      link(`${base}?sample=1`, "Preview with made-up data"),
+    ),
+    ...(years.length ? years : [el("p", { className: "hint" }, "Nothing collected yet.")]),
+    el("p", { className: "hint" }, `Stored in ${data.folder}`),
+    status,
+  );
+}

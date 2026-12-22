@@ -212,6 +212,39 @@ select:focus {
   background: var(--panel-2);
 }
 
+/* "Your name" under the stream list. */
+.menu label.menu-name {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  cursor: default;
+}
+
+.menu label.menu-name:hover {
+  background: none;
+}
+
+a.button {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 12px;
+  color: inherit;
+  text-decoration: none;
+}
+
+a.button:hover {
+  border-color: var(--accent);
+}
+
+.wrapped-year {
+  align-items: baseline;
+  gap: 12px;
+}
+
 .dock {
   position: absolute;
   inset: 0;

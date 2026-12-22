@@ -123,6 +123,32 @@ pub fn title_of(spec: &SourceSpec) -> Option<String> {
         .map(|s| s.title)
 }
 
+/// What a stream counts as in the yearly stats when it has no name: the
+/// site or the program, never a window title (those can show anything).
+pub fn stats_label(spec: &SourceSpec) -> String {
+    match spec {
+        SourceSpec::TestPattern { variant } => format!("Test pattern {variant}"),
+        SourceSpec::Browser { url, .. } => browser_title(url.as_deref()),
+        #[cfg(windows)]
+        SourceSpec::Window { pid, .. } => windows::app_name(*pid).unwrap_or_else(|| "App".into()),
+        #[cfg(not(windows))]
+        SourceSpec::Window { .. } => "App".into(),
+    }
+}
+
+/// Minutes to add to UTC for the PC's local time (the yearly stats count
+/// evenings and hours in local time). Linux (development only) uses UTC.
+pub fn utc_offset_minutes() -> i32 {
+    #[cfg(windows)]
+    {
+        windows::utc_offset_minutes()
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
 fn browser_title(url: Option<&str>) -> String {
     let host = url.map(|u| u.trim()).filter(|u| !u.is_empty()).map(|u| {
         let rest = u.split_once("://").map_or(u, |(_, rest)| rest);

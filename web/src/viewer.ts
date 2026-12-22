@@ -10,6 +10,7 @@ import {
   type IWatermarkRenderer,
 } from "dockview-core";
 import "./generated/dockview.css";
+import { getName, MAX_NAME, setName, showLogin as loginForm } from "./login";
 import { Stats } from "./stats";
 import "./style.css";
 
@@ -63,9 +64,9 @@ const panelId = (stream: number) => `s${stream}`;
 
 async function main() {
   const res = await fetch("/api/session");
-  const { authenticated } = await res.json();
+  const { authenticated, wrapped_button } = await res.json();
   if (authenticated) {
-    new Viewer().start();
+    new Viewer(!!wrapped_button).start();
   } else {
     showLogin();
   }
@@ -73,34 +74,7 @@ async function main() {
 
 /** `notice`: why the viewer has to log in (again), e.g. a new password. */
 function showLogin(notice = "") {
-  const input = el("input", { type: "password", placeholder: "Password", autofocus: true });
-  const error = el("p", { className: "error" }, notice);
-  const form = el(
-    "form",
-    { className: "login" },
-    el("h1", { className: "logo" }, el("img", { src: "/wordmark.svg", alt: "OnlyPhil" })),
-    el("p", { className: "hint" }, "Enter the password Phil gave you."),
-    input,
-    el("button", { className: "primary", type: "submit" }, "Watch"),
-    error,
-  );
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    error.textContent = "";
-    const res = await fetch("/api/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: input.value }),
-    });
-    if (res.ok) {
-      new Viewer().start();
-    } else {
-      const body = await res.json().catch(() => ({}));
-      error.textContent = body.error ?? "Login failed.";
-    }
-  });
-  app.replaceChildren(form);
-  input.focus();
+  loginForm(app, () => main(), notice);
 }
 
 // ---------- Per-stream audio settings, remembered by stream title ----------
@@ -139,6 +113,9 @@ function saveQuality(title: string, choice: QualityChoice) {
 // ---------- Viewer ----------
 
 class Viewer {
+  /** `wrappedButton`: Phil shows friends the yearly Wrapped. */
+  constructor(private wrappedButton = false) {}
+
   api!: DockviewApi;
   ws?: WebSocket;
   pc?: RTCPeerConnection;
@@ -168,7 +145,7 @@ class Viewer {
   removingProgrammatically = false;
   signaling: Promise<void> = Promise.resolve();
   sizeTimers = new Map<number, number>();
-  streamsMenu = el("div", { className: "menu-body" });
+  streamsMenu = el("div");
   /** The "no panel open" messages dockview currently shows. */
   watermarks = new Set<HTMLElement>();
   soundBanner?: HTMLButtonElement;
@@ -202,13 +179,22 @@ class Viewer {
       else document.documentElement.requestFullscreen();
     });
     // Bars and tile controls float over the video and hide when the mouse rests.
+    const wrapped = this.wrappedButton
+      ? [el("a", { className: "button", href: "/wrapped", target: "_blank", title: "Phil's year in numbers" }, "Wrapped")]
+      : [];
     const toolbar = el(
       "div",
       { className: "toolbar overlay" },
       el("img", { className: "brand", src: "/wordmark.svg", alt: "OnlyPhil" }),
       ...presets,
-      el("details", { className: "menu" }, el("summary", {}, "Streams ▾"), this.streamsMenu),
+      el(
+        "details",
+        { className: "menu" },
+        el("summary", {}, "Streams ▾"),
+        el("div", { className: "menu-body" }, this.streamsMenu, this.nameField()),
+      ),
       statsButton,
+      ...wrapped,
       fullscreen,
     );
     this.root = el("div", { className: "viewer" }, dock, toolbar, stats.element);
@@ -236,6 +222,27 @@ class Viewer {
 
     this.connect();
     (window as unknown as { onlyPhil: Viewer }).onlyPhil = this;
+  }
+
+  /** "Your name": shown to Phil and in Wrapped; saved in this browser. */
+  nameField(): HTMLElement {
+    const input = el("input", {
+      type: "text",
+      value: getName(),
+      placeholder: "Your name (optional)",
+      maxLength: MAX_NAME,
+      title: "Shown to Phil (who is watching) and in the yearly Wrapped. Stays on Phil's PC.",
+    });
+    const save = () => {
+      setName(input.value);
+      const name = getName();
+      this.send({ type: "name", name: name || null });
+    };
+    input.addEventListener("change", save);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") input.blur();
+    });
+    return el("label", { className: "menu-name" }, el("span", { className: "hint" }, "Your name"), input);
   }
 
   /** The Stats panel, reading this viewer's connection and tiles. */

@@ -391,7 +391,10 @@ impl Viewer {
                     if let Some(socket) = sockets.get(&t.source) {
                         // UDP send buffers are rarely full; if they are, the
                         // packet is lost like any other UDP packet.
-                        let _ = socket.try_send_to(&t.contents, t.destination);
+                        if let Ok(n) = socket.try_send_to(&t.contents, t.destination) {
+                            crate::wrapped::DIRECT_BYTES
+                                .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                 }
                 Output::Event(event) => self.handle_event(event, registry),
@@ -525,7 +528,7 @@ impl Viewer {
                 }
             }
             // Handled by the signaling layer (switch to the relay).
-            ClientMsg::DirectFailed => {}
+            ClientMsg::DirectFailed | ClientMsg::Name { .. } => {}
         }
     }
 

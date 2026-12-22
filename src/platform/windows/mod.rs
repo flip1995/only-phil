@@ -52,6 +52,33 @@ pub fn list_sources() -> Vec<SourceInfo> {
     sources
 }
 
+/// A process's program name for the yearly stats, e.g. `Vlc` for vlc.exe.
+pub fn app_name(pid: u32) -> Option<String> {
+    let name = process::process_name(pid)?;
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    let mut chars = stem.chars();
+    let first = chars.next()?;
+    Some(first.to_uppercase().chain(chars).collect())
+}
+
+/// Minutes to add to UTC for local time, including daylight saving time.
+pub fn utc_offset_minutes() -> i32 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    // GetTimeZoneInformation's results (TIME_ZONE_ID_STANDARD / _DAYLIGHT).
+    const STANDARD: u32 = 1;
+    const DAYLIGHT: u32 = 2;
+    let mut info = TIME_ZONE_INFORMATION::default();
+    // SAFETY: fills the struct we pass; no pointers are kept.
+    let kind = unsafe { GetTimeZoneInformation(&mut info) };
+    // UTC = local time + bias.
+    let bias = match kind {
+        DAYLIGHT => info.Bias + info.DaylightBias,
+        STANDARD => info.Bias + info.StandardBias,
+        _ => info.Bias,
+    };
+    -bias
+}
+
 pub fn start(spec: &SourceSpec, sink: MediaSink) -> anyhow::Result<RunningSource> {
     match spec {
         SourceSpec::TestPattern { .. } => {

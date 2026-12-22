@@ -73,4 +73,7 @@ pub enum ClientMsg {
     Quality { stream: StreamId, layer: Layer },
     /// The direct connection didn't come up (e.g. the viewer has IPv4 only).
     DirectFailed,
+    /// The friend changed their name (handled by the viewer server, not the
+    /// transports).
+    Name { name: Option<String> },
 }

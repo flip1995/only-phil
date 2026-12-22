@@ -65,6 +65,8 @@ pub struct StreamDetail {
     pub quality: StreamQuality,
     /// Viewer pages that have this stream open (and not paused).
     pub viewers: usize,
+    /// Their names (`None`: the friend gave no name).
+    pub viewer_names: Vec<Option<String>>,
 }
 
 struct Entry {
@@ -72,6 +74,8 @@ struct Entry {
     info: StreamInfo,
     source_title: String,
     name: Option<String>,
+    /// For the yearly stats: the app or site, never a window title.
+    label: String,
     spec: SourceSpec,
     monitor: Monitor,
     monitor_level: Arc<MonitorLevel>,
@@ -93,7 +97,35 @@ struct Inner {
 #[derive(Default)]
 struct Audience {
     next_page: u64,
-    pages: HashMap<u64, HashSet<StreamId>>,
+    pages: HashMap<u64, Page>,
+}
+
+/// One open viewer page.
+#[derive(Default)]
+struct Page {
+    streams: HashSet<StreamId>,
+    /// The name the friend entered (optional).
+    name: Option<String>,
+    /// Watching through the Cloudflare relay.
+    relay: bool,
+}
+
+/// What is streamed and watched right now (for the yearly stats).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snapshot {
+    pub streams: Vec<StreamSnapshot>,
+    /// Every open viewer page, by name.
+    pub online: Vec<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamSnapshot {
+    pub id: StreamId,
+    /// The stream's name, or else its app or site.
+    pub label: String,
+    pub viewers: Vec<Option<String>>,
+    /// How many of them watch through the relay.
+    pub relay: u32,
 }
 
 /// One open viewer page, counted while it lives (see [`Registry::join_audience`]).
@@ -103,12 +135,22 @@ pub struct AudienceSeat {
 }
 
 impl AudienceSeat {
+    fn with_page(&self, f: impl FnOnce(&mut Page)) {
+        let mut audience = self.registry.audience.lock().unwrap();
+        f(audience.pages.entry(self.page).or_default());
+    }
+
     /// The streams this page now has open.
     pub fn watch(&self, streams: &[StreamId]) {
-        let mut audience = self.registry.audience.lock().unwrap();
-        audience
-            .pages
-            .insert(self.page, streams.iter().copied().collect());
+        self.with_page(|p| p.streams = streams.iter().copied().collect());
+    }
+
+    pub fn set_name(&self, name: Option<String>) {
+        self.with_page(|p| p.name = name);
+    }
+
+    pub fn set_relay(&self, relay: bool) {
+        self.with_page(|p| p.relay = relay);
     }
 }
 
@@ -179,36 +221,72 @@ impl Registry {
         self.streams_tx.borrow().clone()
     }
 
-    /// Counts a viewer page until the returned seat is dropped.
-    pub fn join_audience(self: &Arc<Self>) -> AudienceSeat {
+    /// Counts a viewer page (named `name`) until the returned seat is dropped.
+    pub fn join_audience(self: &Arc<Self>, name: Option<String>) -> AudienceSeat {
         let mut audience = self.audience.lock().unwrap();
         let page = audience.next_page;
         audience.next_page += 1;
-        audience.pages.insert(page, HashSet::new());
+        audience.pages.insert(
+            page,
+            Page {
+                name,
+                ..Page::default()
+            },
+        );
         AudienceSeat {
             registry: self.clone(),
             page,
         }
     }
 
-    /// Viewer pages open right now.
-    pub fn online(&self) -> usize {
-        self.audience.lock().unwrap().pages.len()
+    /// Viewer pages open right now, by name (sorted, unnamed last).
+    pub fn online(&self) -> Vec<Option<String>> {
+        let mut names: Vec<_> = (self.audience.lock().unwrap().pages.values())
+            .map(|p| p.name.clone())
+            .collect();
+        sort_names(&mut names);
+        names
     }
 
-    /// How many viewer pages have each stream open.
-    fn viewer_counts(&self) -> HashMap<StreamId, usize> {
-        let mut counts = HashMap::new();
-        for streams in self.audience.lock().unwrap().pages.values() {
-            for id in streams {
-                *counts.entry(*id).or_default() += 1;
+    /// Who has each stream open, and how many of them through the relay.
+    fn viewers(&self) -> HashMap<StreamId, (Vec<Option<String>>, u32)> {
+        let mut viewers: HashMap<StreamId, (Vec<Option<String>>, u32)> = HashMap::new();
+        for page in self.audience.lock().unwrap().pages.values() {
+            for id in &page.streams {
+                let entry = viewers.entry(*id).or_default();
+                entry.0.push(page.name.clone());
+                entry.1 += u32::from(page.relay);
             }
         }
-        counts
+        for (names, _) in viewers.values_mut() {
+            sort_names(names);
+        }
+        viewers
+    }
+
+    /// What is streamed and watched right now.
+    pub fn snapshot(&self) -> Snapshot {
+        let mut viewers = self.viewers();
+        let online = self.online();
+        let inner = self.inner.lock().unwrap();
+        let streams = inner
+            .entries
+            .iter()
+            .map(|e| {
+                let (names, relay) = viewers.remove(&e.info.id).unwrap_or_default();
+                StreamSnapshot {
+                    id: e.info.id,
+                    label: e.name.clone().unwrap_or_else(|| e.label.clone()),
+                    viewers: names,
+                    relay,
+                }
+            })
+            .collect();
+        Snapshot { streams, online }
     }
 
     pub fn details(&self) -> Vec<StreamDetail> {
-        let viewers = self.viewer_counts();
+        let viewers = self.viewers();
         let paused = self.paused_tx.borrow().clone();
         let inner = self.inner.lock().unwrap();
         inner
@@ -225,7 +303,11 @@ impl Registry {
                 audio_choice: e.source.audio_control().map(|a| a.choice()),
                 paused: paused.get(&e.info.id).cloned(),
                 quality: *e.quality.borrow(),
-                viewers: viewers.get(&e.info.id).copied().unwrap_or(0),
+                viewers: viewers.get(&e.info.id).map_or(0, |v| v.0.len()),
+                viewer_names: viewers
+                    .get(&e.info.id)
+                    .map(|v| v.0.clone())
+                    .unwrap_or_default(),
             })
             .collect()
     }
@@ -276,6 +358,7 @@ impl Registry {
             self.paused_tx.clone(),
             quality.subscribe(),
         );
+        let label = platform::stats_label(&spec);
         let source = platform::start(&spec, sink)?;
         let info = StreamInfo {
             id,
@@ -294,6 +377,7 @@ impl Registry {
             info: info.clone(),
             source_title: title,
             name: None,
+            label,
             spec,
             monitor: Monitor::default(),
             monitor_level,
@@ -404,6 +488,16 @@ impl Registry {
     }
 }
 
+/// Names A–Z, unnamed pages last.
+fn sort_names(names: &mut [Option<String>]) {
+    names.sort_by(|a, b| match (a, b) {
+        (Some(a), Some(b)) => a.to_lowercase().cmp(&b.to_lowercase()),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,23 +506,30 @@ mod tests {
     fn audience_counts_open_pages_and_streams() {
         let (media_tx, _media_rx) = mpsc::channel(16);
         let registry = Registry::new(media_tx);
-        let a = registry.join_audience();
-        let b = registry.join_audience();
-        assert_eq!(registry.online(), 2);
-        assert!(registry.viewer_counts().is_empty());
+        let a = registry.join_audience(Some("Max".into()));
+        let b = registry.join_audience(None);
+        assert_eq!(registry.online(), vec![Some("Max".into()), None]);
+        assert!(registry.viewers().is_empty());
         a.watch(&[1, 2]);
         b.watch(&[2]);
-        let counts = registry.viewer_counts();
-        assert_eq!((counts.get(&1), counts.get(&2)), (Some(&1), Some(&2)));
+        b.set_relay(true);
+        let viewers = registry.viewers();
+        assert_eq!(viewers[&1], (vec![Some("Max".into())], 0));
+        assert_eq!(viewers[&2], (vec![Some("Max".into()), None], 1));
         // Closing a tile (or pausing it) sends a smaller list.
         a.watch(&[1]);
-        assert_eq!(registry.viewer_counts().get(&2), Some(&1));
+        assert_eq!(registry.viewers()[&2].0, vec![None]);
+        b.set_name(Some("Anna".into()));
+        assert_eq!(
+            registry.online(),
+            vec![Some("Anna".into()), Some("Max".into())]
+        );
         // A closed page no longer counts.
         drop(b);
-        assert_eq!(registry.online(), 1);
-        assert_eq!(registry.viewer_counts().get(&2), None);
+        assert_eq!(registry.online().len(), 1);
+        assert_eq!(registry.viewers().get(&2), None);
         drop(a);
-        assert_eq!(registry.online(), 0);
+        assert!(registry.online().is_empty());
     }
 
     // Test patterns are a Linux development source.

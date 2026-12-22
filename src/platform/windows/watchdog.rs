@@ -102,6 +102,7 @@ pub fn run(args: &[String]) -> i32 {
             pid,
             "only-phil ended unexpectedly with exit code {code:#010x}"
         );
+        crate::wrapped::log_exit(code);
     }
     if !pending {
         return 0;

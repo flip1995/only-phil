@@ -29,6 +29,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/login", post(login))
         .route("/api/session", get(session))
         .route("/api/ws", get(ws))
+        .route("/api/wrapped", get(wrapped))
         .fallback(static_file)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -53,6 +54,7 @@ async fn via_tunnel(
 async fn static_file(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     match uri.path().trim_start_matches('/') {
         "" | "index.html" => index_page(&state, &headers),
+        "wrapped" | "wrapped/" => assets::serve("wrapped.html"),
         // The control panel is only served on the control port.
         "control.html" => StatusCode::NOT_FOUND.into_response(),
         path => assets::serve(path),
@@ -110,7 +112,93 @@ fn is_logged_in(state: &AppState, headers: &HeaderMap) -> bool {
 }
 
 async fn session(State(state): State<AppState>, headers: HeaderMap) -> Json<serde_json::Value> {
-    Json(json!({ "authenticated": is_logged_in(&state, &headers) }))
+    Json(json!({
+        "authenticated": is_logged_in(&state, &headers),
+        "wrapped_button": state.settings.get().wrapped_button,
+    }))
+}
+
+/// A friend's optional name, set by the page in a cookie (`op_name`).
+pub const NAME_COOKIE: &str = "op_name";
+/// The longest friend name kept, in characters.
+const MAX_FRIEND_NAME: usize = 24;
+
+/// A friend name as typed: no control characters, single spaces, short.
+pub fn clean_name(raw: &str) -> Option<String> {
+    let text: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let name: String = words.join(" ").chars().take(MAX_FRIEND_NAME).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// The name from the cookie (the page stores it URL-encoded).
+fn cookie_name(headers: &HeaderMap) -> Option<String> {
+    let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
+    clean_name(&percent_decode(auth::cookie_value(cookie, NAME_COOKIE)?))
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
+            (b'%', Some(&h), Some(&l)) if hex(h).is_some() && hex(l).is_some() => {
+                out.push((hex(h).unwrap() * 16 + hex(l).unwrap()) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[derive(Deserialize)]
+struct WrappedQuery {
+    year: Option<i32>,
+    #[serde(default)]
+    sample: Option<String>,
+}
+
+/// The yearly look back for logged-in friends (and Phil).
+async fn wrapped(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<WrappedQuery>,
+) -> Response {
+    if !is_logged_in(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let dir = crate::wrapped::dir(&state.settings);
+    let button = state.settings.get().wrapped_button;
+    let sample = query.sample.is_some_and(|s| s != "0");
+    let result = tokio::task::spawn_blocking(move || {
+        let mut years = crate::wrapped::years(&dir);
+        let current = crate::wrapped::current_year();
+        if !years.contains(&current) {
+            years.insert(0, current);
+        }
+        let year = query.year.unwrap_or(current);
+        let summary = if sample {
+            crate::wrapped::summary::Summary {
+                sample: true,
+                ..crate::wrapped::summary::summarize(year, crate::wrapped::sample::lines(year))
+            }
+        } else {
+            crate::wrapped::summary::summarize(year, crate::wrapped::read_year(&dir, year))
+        };
+        json!({ "summary": summary, "years": years, "button": button })
+    })
+    .await;
+    match result {
+        Ok(body) => Json(body).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -196,7 +284,8 @@ async fn ws(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let prefer_relay = params.relay == Some(1);
-    upgrade.on_upgrade(move |socket| handle_socket(state, socket, prefer_relay))
+    let name = cookie_name(&headers);
+    upgrade.on_upgrade(move |socket| handle_socket(state, socket, prefer_relay, name))
 }
 
 /// How often the server sends [`ServerMsg::Keepalive`].
@@ -212,7 +301,12 @@ enum Media {
 
 const IPV4_UNSUPPORTED: &str = "Your connection can't reach Phil's PC directly (an IPv4-only network, or Phil's router blocks it). Ask Phil to enable the relay.";
 
-async fn handle_socket(state: AppState, socket: WebSocket, prefer_relay: bool) {
+async fn handle_socket(
+    state: AppState,
+    socket: WebSocket,
+    prefer_relay: bool,
+    name: Option<String>,
+) {
     let (mut sender, mut receiver) = socket.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let state_task = tokio::spawn(forward_paused(
@@ -281,7 +375,8 @@ async fn handle_socket(state: AppState, socket: WebSocket, prefer_relay: bool) {
     };
 
     // Counted as online until this function returns (any way it ends).
-    let seat = state.registry.join_audience();
+    let seat = state.registry.join_audience(name);
+    seat.set_relay(matches!(media, Media::Relay(_)));
     let mut logged_out = state.sessions.logged_out();
     logged_out.mark_unchanged();
     loop {
@@ -313,6 +408,10 @@ async fn handle_socket(state: AppState, socket: WebSocket, prefer_relay: bool) {
             Message::Close(_) => break,
             _ => continue,
         };
+        if let ClientMsg::Name { name } = &msg {
+            seat.set_name(name.as_deref().and_then(clean_name));
+            continue;
+        }
         if let (false, ClientMsg::Subscribe { streams }) = (matches!(media, Media::None), &msg) {
             seat.watch(streams);
         }
@@ -332,6 +431,7 @@ async fn handle_socket(state: AppState, socket: WebSocket, prefer_relay: bool) {
                     Ok(handle) => {
                         state.transport.disconnect(viewer);
                         media = Media::Relay(handle);
+                        seat.set_relay(true);
                     }
                     Err(message) => {
                         let _ = out_tx.send(error(
@@ -396,6 +496,23 @@ fn paused_changes(before: &PausedStreams, now: &PausedStreams) -> Vec<ServerMsg>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn friend_names_are_cleaned() {
+        assert_eq!(clean_name("  Max  "), Some("Max".into()));
+        assert_eq!(clean_name("Anna\n\tMaria"), Some("AnnaMaria".into()));
+        assert_eq!(clean_name("Jo   Lea"), Some("Jo Lea".into()));
+        assert_eq!(clean_name(" \u{7} "), None);
+        assert_eq!(clean_name(&"x".repeat(40)).unwrap().chars().count(), 24);
+        assert_eq!(percent_decode("J%C3%BCrgen%20M"), "Jürgen M");
+        assert_eq!(percent_decode("100%"), "100%");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            "op_session=x; op_name=L%C3%A9a".parse().unwrap(),
+        );
+        assert_eq!(cookie_name(&headers), Some("Léa".into()));
+    }
 
     #[test]
     fn preview_image_gets_the_visitors_origin() {

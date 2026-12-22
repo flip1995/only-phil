@@ -53,6 +53,10 @@ pub struct Settings {
     pub stream_quality: crate::media::StreamQuality,
     /// Proxy for the stream browser (Chrome's `--proxy-server`).
     pub browser_proxy: BrowserProxy,
+    /// Collect the yearly "Wrapped" stats on this PC.
+    pub wrapped_collect: bool,
+    /// Show friends a "Wrapped" button on the viewer page.
+    pub wrapped_button: bool,
 }
 
 /// A proxy that only-phil's Chrome windows can use, e.g. `socks5://127.0.0.1:1080`.
@@ -289,6 +293,8 @@ impl Default for Settings {
             cloudflare: CloudflareSettings::default(),
             stream_quality: crate::media::StreamQuality::default(),
             browser_proxy: BrowserProxy::default(),
+            wrapped_collect: true,
+            wrapped_button: false,
         }
     }
 }
@@ -307,6 +313,8 @@ pub struct SettingsView {
     pub https_port: u16,
     pub dyndns: DynDnsView,
     pub cloudflare: CloudflareView,
+    pub wrapped_collect: bool,
+    pub wrapped_button: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -344,6 +352,8 @@ pub struct SettingsUpdate {
     pub https_port: Option<u16>,
     pub dyndns: Option<DynDnsUpdate>,
     pub cloudflare: Option<CloudflareUpdate>,
+    pub wrapped_collect: Option<bool>,
+    pub wrapped_button: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -410,6 +420,8 @@ impl Settings {
                 monthly_limit_gb: self.cloudflare.monthly_limit_gb,
                 billing_cycle_day: self.cloudflare.billing_cycle_day,
             },
+            wrapped_collect: self.wrapped_collect,
+            wrapped_button: self.wrapped_button,
         }
     }
 
@@ -460,7 +472,15 @@ impl Settings {
             https_port,
             dyndns,
             cloudflare,
+            wrapped_collect,
+            wrapped_button,
         } = update;
+        if let Some(v) = wrapped_collect {
+            self.wrapped_collect = v;
+        }
+        if let Some(v) = wrapped_button {
+            self.wrapped_button = v;
+        }
         if let Some(v) = viewer_port {
             self.viewer_port = v;
         }
