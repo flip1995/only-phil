@@ -140,6 +140,15 @@ pub fn repair() {
         return;
     };
     if current != wanted {
+        // Started from inside a zip (Windows unpacks it to a temporary
+        // folder that disappears later): keep the old entry.
+        if std::env::current_exe().is_ok_and(|exe| exe.starts_with(std::env::temp_dir())) {
+            tracing::warn!(
+                "only-phil runs from a temporary folder; autostart keeps starting {current}. \
+                 Unpack only-phil.exe to a folder of its own."
+            );
+            return;
+        }
         match write(&wanted) {
             Ok(()) => tracing::info!("autostart now starts {wanted} (was {current})"),
             Err(e) => tracing::warn!("autostart points to {current}: {e:#}"),

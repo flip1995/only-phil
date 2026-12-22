@@ -13,7 +13,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use windows::Win32::System::Threading::{
-    INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
 use super::audio::route;
@@ -70,16 +71,22 @@ pub fn run(args: &[String]) -> i32 {
         return 2;
     };
     // SAFETY: the handle is owned and closed by OwnedHandle; waiting on a
-    // process handle returns when the process has exited.
-    unsafe {
-        let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+    // process handle returns when the process has exited, then its exit code
+    // can be read.
+    let exit_code = unsafe {
+        let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let Ok(handle) = OpenProcess(access, false, pid) else {
             return 0; // already gone
         };
         let handle = OwnedHandle(handle);
         WaitForSingleObject(handle.0, INFINITE);
-    }
+        let mut code = 0u32;
+        GetExitCodeProcess(handle.0, &mut code).map(|()| code).ok()
+    };
     // A normal exit restored everything; then this pass finds nothing.
-    if !route::restore_pending() {
+    let pending = route::restore_pending();
+    let unexpected = exit_code.is_some_and(|code| code != 0);
+    if !pending && !unexpected {
         return 0;
     }
     // Log next to only-phil's own log lines.
@@ -88,6 +95,16 @@ pub fn run(args: &[String]) -> i32 {
             .with_ansi(false)
             .with_writer(std::sync::Mutex::new(file))
             .try_init();
+    }
+    if let Some(code) = exit_code.filter(|&code| code != 0) {
+        // E.g. 0xc0000374 heap corruption, 0xc0000409 abort, 0xc0000005 access violation.
+        tracing::error!(
+            pid,
+            "only-phil ended unexpectedly with exit code {code:#010x}"
+        );
+    }
+    if !pending {
+        return 0;
     }
     tracing::warn!(
         pid,
