@@ -117,7 +117,7 @@ const streamsList = el("div");
 const sourceSelect = el("select");
 const urlInput = el("input", {
   type: "text",
-  placeholder: "Start page (optional), e.g. https://www.twitch.tv",
+  placeholder: "Start page (optional; empty: New Tab page), e.g. https://www.twitch.tv",
   hidden: true,
 });
 const PROXY_CHOICE_KEY = "only-phil.useProxy";

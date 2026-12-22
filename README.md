@@ -168,7 +168,12 @@ A new Chrome window starts empty: no extensions, not logged in. To change that:
 3. Close that window.
 
 Every new Chrome window stream now starts with a copy of these extensions and
-logins. Your normal browser isn't affected. To change something later, click
+logins. Your normal browser isn't affected.
+
+Without a start page, a stream window opens Chrome's New Tab page. Its
+shortcuts come from the stream profile too: in the setup window, open a new
+tab and add your sites with **Add shortcut**. If that button is missing,
+choose **Customize Chrome → Shortcuts → My shortcuts** first. To change something later, click
 **Open stream browser**. **Reset stream profile** deletes it.
 
 #### Proxy for browser streams

@@ -135,10 +135,12 @@ impl BrowserInstance {
             }
         }
         let job = KillOnDropJob::new()?;
+        // Without an address: Chrome's New Tab page, with the shortcuts the
+        // streamer set up in the stream profile.
         let url = url
             .map(str::trim)
             .filter(|u| !u.is_empty())
-            .unwrap_or("about:blank");
+            .unwrap_or("chrome://newtab/");
         // The streamer picks the proxy per stream window.
         let proxy = if use_proxy {
             crate::platform::browser_proxy_flags()
