@@ -138,6 +138,8 @@ Each stream in the control panel has these settings:
 
 - **🔈 and the slider:** mute or turn down the stream **for you only**. Your
   friends still hear it. This needs VB-CABLE.
+- **👁 N watching:** how many friends have the stream open right now. The top
+  of the control panel shows how many friends are online.
 - **Name:** what your friends see on the stream's tab. Press Enter to save.
   Leave it empty to show the window title.
 - **Sound from:** where the stream's sound comes from. *Automatic* takes the

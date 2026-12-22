@@ -201,6 +201,8 @@ async fn handle_socket(state: AppState, socket: WebSocket) {
         },
     };
 
+    // Counted as online until this function returns (any way it ends).
+    let seat = state.registry.join_audience();
     let mut logged_out = state.sessions.logged_out();
     logged_out.mark_unchanged();
     loop {
@@ -232,6 +234,9 @@ async fn handle_socket(state: AppState, socket: WebSocket) {
             Message::Close(_) => break,
             _ => continue,
         };
+        if let (false, ClientMsg::Subscribe { streams }) = (matches!(media, Media::None), &msg) {
+            seat.watch(streams);
+        }
         match (&media, msg) {
             (Media::Direct(viewer), ClientMsg::DirectFailed) => {
                 let viewer = *viewer;

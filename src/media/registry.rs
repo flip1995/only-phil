@@ -1,5 +1,6 @@
 //! The set of streams that are currently live.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use serde::Serialize;
@@ -60,6 +61,8 @@ pub struct StreamDetail {
     pub paused: Option<String>,
     /// How the stream is sent (resolution, frame rate, bitrate).
     pub quality: StreamQuality,
+    /// Viewer pages that have this stream open (and not paused).
+    pub viewers: usize,
 }
 
 struct Entry {
@@ -84,8 +87,39 @@ struct Inner {
     closed: bool,
 }
 
+/// Which streams each open viewer page watches.
+#[derive(Default)]
+struct Audience {
+    next_page: u64,
+    pages: HashMap<u64, HashSet<StreamId>>,
+}
+
+/// One open viewer page, counted while it lives (see [`Registry::join_audience`]).
+pub struct AudienceSeat {
+    registry: Arc<Registry>,
+    page: u64,
+}
+
+impl AudienceSeat {
+    /// The streams this page now has open.
+    pub fn watch(&self, streams: &[StreamId]) {
+        let mut audience = self.registry.audience.lock().unwrap();
+        audience
+            .pages
+            .insert(self.page, streams.iter().copied().collect());
+    }
+}
+
+impl Drop for AudienceSeat {
+    fn drop(&mut self) {
+        let mut audience = self.registry.audience.lock().unwrap();
+        audience.pages.remove(&self.page);
+    }
+}
+
 pub struct Registry {
     inner: Mutex<Inner>,
+    audience: Mutex<Audience>,
     streams_tx: watch::Sender<Vec<StreamInfo>>,
     media_tx: mpsc::Sender<MediaPacket>,
     ended_tx: std::sync::mpsc::Sender<StreamId>,
@@ -120,6 +154,7 @@ impl Registry {
                     entries: Vec::new(),
                     closed: false,
                 }),
+                audience: Mutex::new(Audience::default()),
                 streams_tx: watch::Sender::new(Vec::new()),
                 media_tx,
                 ended_tx,
@@ -142,7 +177,36 @@ impl Registry {
         self.streams_tx.borrow().clone()
     }
 
+    /// Counts a viewer page until the returned seat is dropped.
+    pub fn join_audience(self: &Arc<Self>) -> AudienceSeat {
+        let mut audience = self.audience.lock().unwrap();
+        let page = audience.next_page;
+        audience.next_page += 1;
+        audience.pages.insert(page, HashSet::new());
+        AudienceSeat {
+            registry: self.clone(),
+            page,
+        }
+    }
+
+    /// Viewer pages open right now.
+    pub fn online(&self) -> usize {
+        self.audience.lock().unwrap().pages.len()
+    }
+
+    /// How many viewer pages have each stream open.
+    fn viewer_counts(&self) -> HashMap<StreamId, usize> {
+        let mut counts = HashMap::new();
+        for streams in self.audience.lock().unwrap().pages.values() {
+            for id in streams {
+                *counts.entry(*id).or_default() += 1;
+            }
+        }
+        counts
+    }
+
     pub fn details(&self) -> Vec<StreamDetail> {
+        let viewers = self.viewer_counts();
         let paused = self.paused_tx.borrow().clone();
         let inner = self.inner.lock().unwrap();
         inner
@@ -159,6 +223,7 @@ impl Registry {
                 audio_choice: e.source.audio_control().map(|a| a.choice()),
                 paused: paused.get(&e.info.id).cloned(),
                 quality: *e.quality.borrow(),
+                viewers: viewers.get(&e.info.id).copied().unwrap_or(0),
             })
             .collect()
     }
@@ -335,6 +400,29 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audience_counts_open_pages_and_streams() {
+        let (media_tx, _media_rx) = mpsc::channel(16);
+        let registry = Registry::new(media_tx);
+        let a = registry.join_audience();
+        let b = registry.join_audience();
+        assert_eq!(registry.online(), 2);
+        assert!(registry.viewer_counts().is_empty());
+        a.watch(&[1, 2]);
+        b.watch(&[2]);
+        let counts = registry.viewer_counts();
+        assert_eq!((counts.get(&1), counts.get(&2)), (Some(&1), Some(&2)));
+        // Closing a tile (or pausing it) sends a smaller list.
+        a.watch(&[1]);
+        assert_eq!(registry.viewer_counts().get(&2), Some(&1));
+        // A closed page no longer counts.
+        drop(b);
+        assert_eq!(registry.online(), 1);
+        assert_eq!(registry.viewer_counts().get(&2), None);
+        drop(a);
+        assert_eq!(registry.online(), 0);
+    }
 
     // Test patterns are a Linux development source.
     #[cfg(not(windows))]

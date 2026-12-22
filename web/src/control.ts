@@ -15,6 +15,8 @@ type Stream = {
   audio_choice: AudioChoice | null;
   paused?: string;
   quality: StreamQuality;
+  /** Viewer pages that have this stream open. */
+  viewers: number;
 };
 type StreamQuality = {
   resolution: "720p" | "1080p" | "1440p" | "source";
@@ -135,7 +137,11 @@ const passwordInput = el("input", {
   placeholder: "New password (at least 4 characters)",
 });
 const passwordStatus = el("p", { className: "hint" });
-const statusLine = el("p", { className: "hint" });
+const statusText = el("span");
+const onlineText = el("span");
+const statusLine = el("p", { className: "hint" }, statusText, onlineText);
+/** "👁 N watching" per stream, updated in place on every poll. */
+const viewerCounts = new Map<number, HTMLElement>();
 const quitButton = el(
   "button",
   { className: "danger", title: "Stops all streams and ends only-phil" },
@@ -329,7 +335,7 @@ async function loadStatus() {
     "GET",
     "/api/status",
   );
-  statusLine.textContent = `Version ${status.version} · viewer page ${status.viewer_url} · media on ${status.media_addresses.join(", ")}`;
+  statusText.textContent = `Version ${status.version} · viewer page ${status.viewer_url} · media on ${status.media_addresses.join(", ")}`;
 }
 
 async function loadSources() {
@@ -663,7 +669,12 @@ async function loadAudioSupport() {
 let shownStreams = "";
 
 async function loadStreams() {
-  const { streams } = await api<{ streams: Stream[] }>("GET", "/api/streams");
+  const { streams, online } = await api<{ streams: Stream[]; online: number }>(
+    "GET",
+    "/api/streams",
+  );
+  onlineText.textContent = ` · ${online === 1 ? "1 friend" : `${online} friends`} online`;
+  showViewerCounts(streams);
   // Don't throw away a name that is being typed.
   if (document.activeElement?.classList.contains("stream-name")) return;
   // Only re-render when the list changed, so sliders aren't reset mid-drag.
@@ -673,11 +684,21 @@ async function loadStreams() {
   ]);
   if (key === shownStreams) return;
   shownStreams = key;
+  viewerCounts.clear();
   if (streams.length === 0) {
     streamsList.replaceChildren(el("p", { className: "hint" }, "Nothing is being streamed."));
     return;
   }
   streamsList.replaceChildren(...streams.map(streamRow));
+  showViewerCounts(streams);
+}
+
+/** Viewer counts change often: they don't re-render the rows. */
+function showViewerCounts(streams: Stream[]) {
+  for (const s of streams) {
+    const count = viewerCounts.get(s.id);
+    if (count) count.textContent = `👁 ${s.viewers} watching`;
+  }
 }
 
 function streamRow(stream: Stream) {
@@ -713,7 +734,12 @@ function streamRow(stream: Stream) {
     await api("DELETE", `/api/streams/${stream.id}`);
     await loadStreams();
   });
-  const title = el("span", { className: "title" }, stream.title);
+  const watching = el("small", {
+    className: "hint viewers",
+    title: "Friends who have this stream open (paused or closed tiles don't count)",
+  });
+  viewerCounts.set(stream.id, watching);
+  const title = el("span", { className: "title" }, stream.title, watching);
   if (stream.audio) title.append(el("small", { className: "hint" }, stream.audio));
   if (stream.paused === "minimized") {
     title.append(

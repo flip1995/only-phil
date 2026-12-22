@@ -108,7 +108,10 @@ async fn sources() -> Json<serde_json::Value> {
 }
 
 async fn streams(State(state): State<AppState>) -> Json<serde_json::Value> {
-    Json(json!({ "streams": state.registry.details() }))
+    Json(json!({
+        "streams": state.registry.details(),
+        "online": state.registry.online(),
+    }))
 }
 
 #[derive(Deserialize)]
