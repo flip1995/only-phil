@@ -910,6 +910,48 @@ impl Game {
             .collect()
     }
 
+    /// The most Phil can give or take in one go.
+    pub const MAX_GIFT: i64 = 1_000_000;
+
+    /// Phil gives (`amount` > 0) or takes points; a balance never goes below 0.
+    /// Returns the new balance. Not counted as points earned in Wrapped.
+    pub fn give_points(&self, username: &str, amount: i64) -> Result<u64, String> {
+        if amount == 0 || amount.abs() > Self::MAX_GIFT {
+            return Err(format!(
+                "Enter a number from -{0} to {0}, not 0.",
+                Self::MAX_GIFT
+            ));
+        }
+        let mut state = self.state.lock().unwrap();
+        let account = state
+            .accounts
+            .find_mut(username)
+            .ok_or("No such account.")?;
+        let before = account.points;
+        account.points = if amount > 0 {
+            before.saturating_add(amount.unsigned_abs())
+        } else {
+            before.saturating_sub(amount.unsigned_abs())
+        };
+        let (name, after) = (account.username.clone(), account.points);
+        self.save_accounts(&state);
+        drop(state);
+        let text = if after >= before {
+            format!("Phil gave you {} ★.", after - before)
+        } else {
+            format!("Phil took {} ★.", before - after)
+        };
+        tracing::info!(user = %name, before, after, "points given by Phil");
+        self.changed(
+            vec![Notice {
+                user: Some(name),
+                text,
+            }],
+            Vec::new(),
+        );
+        Ok(after)
+    }
+
     pub fn set_blocked(&self, username: &str, blocked: bool) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
         let account = state
@@ -1000,6 +1042,25 @@ mod tests {
 
     fn answers(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn phil_gives_and_takes_points_never_below_zero() {
+        let (game, dir) = game();
+        game.create_account("Max", "pass1").unwrap();
+        let mut notices = game.notices();
+        assert_eq!(game.give_points("max", 500), Ok(500));
+        assert_eq!(notices.try_recv().unwrap().text, "Phil gave you 500 ★.");
+        assert_eq!(game.give_points("Max", -200), Ok(300));
+        assert_eq!(game.give_points("Max", -1000), Ok(0));
+        assert_eq!(notices.try_recv().unwrap().text, "Phil took 200 ★.");
+        assert_eq!(notices.try_recv().unwrap().text, "Phil took 300 ★.");
+        assert!(game.give_points("Max", 0).is_err());
+        assert!(game.give_points("Max", Game::MAX_GIFT + 1).is_err());
+        assert!(game.give_points("Nobody", 5).is_err());
+        drop(game);
+        assert_eq!(points(&Game::load(dir.clone(), None), "Max"), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

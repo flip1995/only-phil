@@ -34,6 +34,7 @@ pub fn router(state: AppState, port: u16) -> Router {
         .route("/api/users/{name}", delete(delete_user))
         .route("/api/users/{name}/blocked", post(set_user_blocked))
         .route("/api/users/{name}/password", post(set_user_password))
+        .route("/api/users/{name}/points", post(give_user_points))
         .route("/api/predictions", get(predictions).post(create_prediction))
         .route("/api/predictions/{id}/lock", post(lock_prediction))
         .route("/api/predictions/{id}/resolve", post(resolve_prediction))
@@ -246,6 +247,24 @@ async fn set_user_password(
     let game = state.game.clone();
     let result = tokio::task::spawn_blocking(move || game.set_password(&name, &req.password)).await;
     respond(result.unwrap_or_else(|e| Err(e.to_string())))
+}
+
+#[derive(Deserialize)]
+struct GivePoints {
+    /// Negative: take points away.
+    amount: i64,
+}
+
+/// Phil gives a friend points (or takes some).
+async fn give_user_points(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(req): Json<GivePoints>,
+) -> Response {
+    match state.game.give_points(&name, req.amount) {
+        Ok(points) => Json(json!({ "points": points })).into_response(),
+        Err(e) => error(StatusCode::BAD_REQUEST, &e),
+    }
 }
 
 async fn delete_user(State(state): State<AppState>, Path(name): Path<String>) -> Response {

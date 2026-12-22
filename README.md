@@ -195,6 +195,8 @@ Friends can also buy a question for 1,000 ★ and resolve it themselves. If
 someone abuses that, **Refund** under **History** undoes a resolved question
 (stakes back, winnings taken back, never below 0), and under **Users** you can
 untick **May ask** for them, set a new password, or delete the account.
+**Give** adds points to a friend's account (a minus takes some away, never
+below 0); they get a notice.
 
 Accounts and points are in `%LOCALAPPDATA%\only-phil\accounts.json` (passwords
 only as hashes), every question ever in `predictions.json` next to it.

@@ -341,6 +341,25 @@ function userRow(u: User): HTMLElement {
     const value = prompt(`New password for ${u.username} (at least 4 characters):`);
     if (value) act(`/api/users/${name}/password`, { password: value }, usersStatus);
   });
+  // Give (or with a minus, take) points.
+  const amount = el("input", {
+    type: "number",
+    className: "give-points",
+    placeholder: "±★",
+    step: "100",
+    title: "Points to give this friend (a minus takes points away; never below 0)",
+  });
+  const give = el("button", { title: "Give these points" }, "Give");
+  const giveNow = () => {
+    const n = Math.trunc(Number(amount.value));
+    if (!n) return;
+    amount.value = "";
+    act(`/api/users/${name}/points`, { amount: n }, usersStatus);
+  };
+  give.addEventListener("click", giveNow);
+  amount.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") giveNow();
+  });
   const remove = el("button", { className: "danger" }, "Delete");
   remove.addEventListener("click", async () => {
     if (!confirm(`Delete ${u.username}'s account and their ${stars(u.points)}? This can't be undone.`)) return;
@@ -365,6 +384,6 @@ function userRow(u: User): HTMLElement {
     ),
     el("td", {}, stars(u.points)),
     el("td", {}, mayAsk),
-    el("td", {}, el("div", { className: "game-user-actions" }, password, remove)),
+    el("td", {}, el("div", { className: "game-user-actions" }, amount, give, password, remove)),
   );
 }

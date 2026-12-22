@@ -1316,8 +1316,13 @@ a.button:hover {
 
 .game-user-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   justify-content: flex-end;
+}
+
+.game-user-actions .give-points {
+  width: 90px;
 }
 
 .dot {
