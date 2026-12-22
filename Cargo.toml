@@ -1,0 +1,59 @@
+[package]
+name = "only-phil"
+version = "1.0.1"
+edition = "2024"
+description = "Stream windows of your PC to your friends' browsers"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+axum = { version = "0.8.9", features = ["ws"] }
+axum-server = { version = "0.8", optional = true }
+dirs = "7.0.0"
+futures-util = "0.3.34"
+if-addrs = "0.16.0"
+opus-pure = "0.2.6"
+rand = "0.10.5"
+rayon = "1.12.0"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "http2", "charset"] }
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+rustls-acme = { version = "0.15", default-features = false, features = ["ring", "tls12", "webpki-roots", "axum", "tokio"], optional = true }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+socket2 = "0.6.7"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time", "process", "io-util", "fs"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[features]
+default = ["acme"]
+# HTTPS with Let's Encrypt for the DynDNS web-access mode. Needs a C compiler
+# for the target (ring), so `cargo check --target x86_64-pc-windows-msvc`
+# without the Windows SDK uses `--no-default-features`.
+acme = ["dep:rustls-acme", "dep:axum-server"]
+
+[profile.release]
+lto = "thin"
+# Line tables only: on Windows they go into a separate only_phil.pdb (CI keeps
+# it), so crash addresses in the log can be mapped to source lines.
+debug = "line-tables-only"
+
+# WebRTC crypto: Windows' own crypto API on Windows (no C code to compile),
+# the RustCrypto-based backend elsewhere.
+[target."cfg(windows)".dependencies]
+str0m = { version = "0.26.0", default-features = false, features = ["wincrypto"] }
+tray-icon = "0.28.0"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_WinRT", "Win32_System_Console", "Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_Devices_FunctionDiscovery", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader"] }
+windows-capture = "2.0.1"
+windows-core = "0.62.2"
+
+[target."cfg(windows)".build-dependencies]
+winresource = "0.1.34"
+
+[target."cfg(not(windows))".dependencies]
+openh264 = "0.9.10"
+str0m = { version = "0.26.0", default-features = false, features = ["rust-crypto"] }
+

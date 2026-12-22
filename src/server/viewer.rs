@@ -1,0 +1,332 @@
+//! The page friends open: login, then streams over WebRTC.
+
+use std::net::{IpAddr, SocketAddr};
+use std::time::{Duration, Instant};
+
+use axum::Extension;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt as _, StreamExt as _};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use super::AppState;
+use super::assets;
+use crate::auth::{self, SESSION_COOKIE};
+use crate::config::Transport;
+use crate::media::PausedStreams;
+use crate::transport::cloudflare::RelayHandle;
+use crate::transport::direct::ViewerId;
+use crate::transport::{ClientMsg, ServerMsg, TransportKind};
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/login", post(login))
+        .route("/api/session", get(session))
+        .route("/api/ws", get(ws))
+        .fallback(static_file)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            via_tunnel,
+        ))
+        .with_state(state)
+}
+
+/// Requests through Cloudflare carry a `cf-ray` header: if one arrives, the
+/// tunnel reaches only-phil, so an earlier "502 Bad Gateway" warning is over.
+async fn via_tunnel(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if request.headers().contains_key("cf-ray") {
+        state.tunnel.origin_ok();
+    }
+    next.run(request).await
+}
+
+async fn static_file(uri: Uri) -> Response {
+    match uri.path().trim_start_matches('/') {
+        "" => assets::serve("index.html"),
+        // The control panel is only served on the control port.
+        "control.html" => StatusCode::NOT_FOUND.into_response(),
+        path => assets::serve(path),
+    }
+}
+
+fn session_token(headers: &HeaderMap) -> Option<&str> {
+    let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
+    auth::cookie_value(cookie, SESSION_COOKIE)
+}
+
+fn is_logged_in(state: &AppState, headers: &HeaderMap) -> bool {
+    session_token(headers).is_some_and(|t| state.sessions.validate(t))
+}
+
+async fn session(State(state): State<AppState>, headers: HeaderMap) -> Json<serde_json::Value> {
+    Json(json!({ "authenticated": is_logged_in(&state, &headers) }))
+}
+
+#[derive(Deserialize)]
+struct Login {
+    password: String,
+}
+
+/// Who is logging in, for the guessing limit: behind the Cloudflare Tunnel
+/// every request comes from cloudflared on this PC, and Cloudflare names the
+/// real visitor in `CF-Connecting-IP`. The header is only trusted then.
+fn client_ip(peer: Option<SocketAddr>, headers: &HeaderMap) -> IpAddr {
+    let peer = peer.map_or(IpAddr::from([127, 0, 0, 1]), |p| p.ip());
+    if peer.is_loopback()
+        && let Some(ip) = headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse().ok())
+    {
+        return ip;
+    }
+    peer
+}
+
+async fn login(
+    State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(login): Json<Login>,
+) -> Response {
+    let client = client_ip(peer.map(|Extension(ConnectInfo(addr))| addr), &headers);
+    if let Err(wait) = state.sessions.limiter.check(client, Instant::now()) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": format!("Too many attempts. Try again in {} s.", wait.as_secs().max(1))
+            })),
+        )
+            .into_response();
+    }
+    let Some(hash) = state.settings.get().password_hash else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "Phil hasn't set a password yet." })),
+        )
+            .into_response();
+    };
+    let ok = tokio::task::spawn_blocking(move || auth::verify_password(&login.password, &hash))
+        .await
+        .unwrap_or(false);
+    if !ok {
+        state.sessions.limiter.failed(client, Instant::now());
+        tracing::info!(%client, "wrong viewer password");
+        // Slow down password guessing.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Wrong password." })),
+        )
+            .into_response();
+    }
+    state.sessions.limiter.succeeded(client);
+    let token = state.sessions.create();
+    let cookie =
+        format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800");
+    ([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response()
+}
+
+async fn ws(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if !is_logged_in(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    upgrade.on_upgrade(move |socket| handle_socket(state, socket))
+}
+
+/// Where a viewer's media comes from.
+enum Media {
+    Direct(ViewerId),
+    Relay(RelayHandle),
+    /// Nothing can be delivered; the viewer was told why.
+    None,
+}
+
+const IPV4_UNSUPPORTED: &str = "Your connection can't reach Phil's PC directly (an IPv4-only network, or Phil's router blocks it). Ask Phil to enable the relay.";
+
+async fn handle_socket(state: AppState, socket: WebSocket) {
+    let (mut sender, mut receiver) = socket.split();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+    let state_task = tokio::spawn(forward_paused(
+        state.registry.subscribe_paused(),
+        out_tx.clone(),
+    ));
+
+    let send_task = tokio::spawn(async move {
+        while let Some(msg) = out_rx.recv().await {
+            let Ok(text) = serde_json::to_string(&msg) else {
+                continue;
+            };
+            if sender.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let error = |code: &str, message: String| ServerMsg::Error {
+        code: code.into(),
+        message,
+    };
+    let mut media = match state.settings.get().transport {
+        Transport::Direct => {
+            let _ = out_tx.send(ServerMsg::Transport {
+                kind: TransportKind::Direct,
+                ice_servers: Vec::new(),
+            });
+            Media::Direct(state.transport.connect(out_tx.clone()))
+        }
+        Transport::Cloudflare => match state.relay.connect(out_tx.clone()).await {
+            Ok(handle) => Media::Relay(handle),
+            Err(message) => {
+                let _ = out_tx.send(ServerMsg::Streams {
+                    streams: state.registry.streams(),
+                });
+                let _ = out_tx.send(error("relay_unavailable", message));
+                Media::None
+            }
+        },
+    };
+
+    let mut logged_out = state.sessions.logged_out();
+    logged_out.mark_unchanged();
+    loop {
+        let message = tokio::select! {
+            message = receiver.next() => match message {
+                Some(Ok(message)) => message,
+                _ => break,
+            },
+            changed = logged_out.changed() => {
+                if changed.is_ok() {
+                    // The password changed: this viewer has to log in again.
+                    let _ = out_tx.send(ServerMsg::Closed {
+                        reason: "Phil changed the password. Log in again.".into(),
+                    });
+                    // Let the send task deliver it before the socket closes.
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+                break;
+            }
+        };
+        let msg = match message {
+            Message::Text(text) => match serde_json::from_str::<ClientMsg>(&text) {
+                Ok(msg) => msg,
+                Err(e) => {
+                    tracing::debug!("invalid message from viewer: {e}");
+                    continue;
+                }
+            },
+            Message::Close(_) => break,
+            _ => continue,
+        };
+        match (&media, msg) {
+            (Media::Direct(viewer), ClientMsg::DirectFailed) => {
+                let viewer = *viewer;
+                if !state.settings.get().relay_ipv4 {
+                    tracing::info!(viewer, "direct connection failed; IPv4 relay is off");
+                    let _ = out_tx.send(error("ipv4_unsupported", IPV4_UNSUPPORTED.into()));
+                    continue;
+                }
+                tracing::info!(
+                    viewer,
+                    "direct connection failed; switching to the Cloudflare relay"
+                );
+                match state.relay.connect(out_tx.clone()).await {
+                    Ok(handle) => {
+                        state.transport.disconnect(viewer);
+                        media = Media::Relay(handle);
+                    }
+                    Err(message) => {
+                        let _ = out_tx.send(error(
+                            "relay_unavailable",
+                            format!("Your connection can't reach Phil's PC directly, and the relay isn't available: {message}"),
+                        ));
+                    }
+                }
+            }
+            (Media::Direct(viewer), msg) => state.transport.client_msg(*viewer, msg),
+            (Media::Relay(handle), msg) => handle.client_msg(msg),
+            (Media::None, _) => {}
+        }
+    }
+
+    if let Media::Direct(viewer) = media {
+        state.transport.disconnect(viewer);
+    }
+    send_task.abort();
+    state_task.abort();
+}
+
+/// Tells the viewer which streams are paused (e.g. a minimized window), so the
+/// page can explain the frozen picture.
+async fn forward_paused(
+    mut paused_rx: tokio::sync::watch::Receiver<PausedStreams>,
+    out: mpsc::UnboundedSender<ServerMsg>,
+) {
+    let mut sent = PausedStreams::new();
+    loop {
+        let now = paused_rx.borrow_and_update().clone();
+        for msg in paused_changes(&sent, &now) {
+            if out.send(msg).is_err() {
+                return;
+            }
+        }
+        sent = now;
+        if paused_rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+fn paused_changes(before: &PausedStreams, now: &PausedStreams) -> Vec<ServerMsg> {
+    let resumed = before
+        .keys()
+        .filter(|id| !now.contains_key(id))
+        .map(|&stream| ServerMsg::StreamState {
+            stream,
+            paused: None,
+        });
+    let paused = now
+        .iter()
+        .filter(|(id, reason)| before.get(id) != Some(reason))
+        .map(|(&stream, reason)| ServerMsg::StreamState {
+            stream,
+            paused: Some(reason.clone()),
+        });
+    resumed.chain(paused).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paused_changes_are_diffs() {
+        let none = PausedStreams::new();
+        let one = PausedStreams::from([(1, "minimized".to_owned())]);
+        let json = |msgs: Vec<ServerMsg>| serde_json::to_string(&msgs).unwrap();
+        assert_eq!(json(paused_changes(&none, &none)), "[]");
+        assert_eq!(
+            json(paused_changes(&none, &one)),
+            r#"[{"type":"stream_state","stream":1,"paused":"minimized"}]"#
+        );
+        assert_eq!(json(paused_changes(&one, &one)), "[]");
+        assert_eq!(
+            json(paused_changes(&one, &none)),
+            r#"[{"type":"stream_state","stream":1,"paused":null}]"#
+        );
+    }
+}

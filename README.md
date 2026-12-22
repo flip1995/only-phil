@@ -1,0 +1,301 @@
+# only-phil
+
+<img src="web/public/wordmark.svg" alt="OnlyPhil" height="56">
+
+Stream several windows of your Windows PC to your friends' browsers. Your PC
+is the server. By default, the streams go straight from your PC to your friends.
+Each friend arranges the streams the way they like.
+
+---
+
+## For friends: watching
+
+1. Open the link you got (for example `https://stream.example.com`).
+2. Enter the password and click **Watch**.
+3. Streams appear by themselves. Arrange them:
+   - **Drag** a stream's tab to put it next to, above or below another one.
+   - **Drag the borders** between streams to resize them.
+   - **Grid**, **Focus** and **PiP** at the top switch between ready-made layouts.
+   - **⧉** floats a stream on top of the others, **⇱** opens it in its own
+     window, **⤢** makes it big.
+   - **Streams ▾** at the top lets you close streams and open them again.
+   - **⛶** at the top makes the whole page fullscreen.
+4. Each stream has its own controls at the bottom:
+   - **⏸ / ▶** pauses the stream for you. You don't download it while it's paused.
+   - **🔊** and the slider set this stream's volume for you.
+   - **Auto / High / Low** picks the quality. *Auto* uses full quality for big
+     tiles and a smaller version for small ones. *Low* saves data.
+   - **⛶** shows only this stream fullscreen. **Esc** leaves.
+
+The controls hide after a few seconds without mouse movement. Move the mouse or
+tap to bring them back. If the browser asks, click **🔊 Click to start the sound**.
+
+Your layout and settings are saved in your browser. Nobody else sees them.
+
+---
+
+## For the streamer
+
+### One-time setup
+
+#### 1. Download and start only-phil
+
+1. Download `only-phil.exe` from the [latest release](../../releases/latest).
+2. Put it in a folder, for example `Documents\only-phil`, and double-click it.
+3. If Windows says *"Windows protected your PC"*, click **More info**, then
+   **Run anyway**. (The app isn't signed with a paid certificate.)
+4. If Windows asks about the firewall, click **Allow**.
+
+The control panel opens in your browser at <http://127.0.0.1:8090>. You can
+also open it from the only-phil icon in the taskbar tray.
+
+#### 2. Install VB-CABLE
+
+VB-CABLE lets you mute a stream for yourself while your friends still hear it.
+
+1. Download **VB-CABLE** from <https://vb-audio.com/Cable/> and unzip it.
+2. Right-click `VBCABLE_Setup_x64.exe`, choose **Run as administrator**, then
+   click **Install Driver**.
+3. Restart your PC.
+
+only-phil finds the cable by itself. To check that everything works, run the
+[self-test](#self-test).
+
+#### 3. Install Google Chrome
+
+Browser streams (**New Chrome window**) use Google Chrome. If you don't have it,
+install it from <https://www.google.com/chrome/>.
+
+#### 4. Give your PC a web address
+
+Your friends need an address like `stream.example.com` that leads to your PC.
+You need your own domain for this. Choose one way:
+
+**A: Cloudflare Tunnel (recommended).** Works with every internet connection,
+including DS-Lite. Your domain's DNS moves to Cloudflare (free).
+
+1. In Cloudflare, open [**Networking → Tunnels**](https://dash.cloudflare.com/?to=/:account/tunnels)
+   and click **Create Tunnel**. Name it and choose **Windows**.
+2. Cloudflare shows a command with `service install` in it. Don't run it. Copy
+   only the long code after `service install`.
+3. In the control panel, under **Web access**, choose **Cloudflare Tunnel**.
+   Paste the code into **Tunnel token** and click **Save**. After a few
+   seconds the **Tunnel** status says **connected**.
+4. In Cloudflare, add a route to the tunnel: **Published application**, your
+   subdomain, and the **Service URL** `http://127.0.0.1:8080`. Type it exactly
+   like this: `http`, not `https`, and `127.0.0.1`, not `localhost`.
+
+**B: DynDNS.** Only if your internet has a public IPv4 address (not DS-Lite).
+
+1. In the control panel, under **Web access**, choose **DynDNS + port forwarding**.
+2. Fill in **Address**, **Update URL**, **Username** and **Password** from your
+   DNS provider. Click **Save**, then **Test**.
+3. Restart only-phil once. It then gets an HTTPS certificate by itself.
+
+If the provider refuses the update (for example a wrong password), only-phil
+stops sending updates until you change the settings or click **Test**.
+
+Step-by-step guide for a provider: [ALL-INKL.COM](docs/all-inkl.md).
+
+#### 5. Open port 443 in your router
+
+1. Open your router's settings page (often <http://192.168.0.1>,
+   <http://192.168.178.1> or <http://fritz.box>).
+2. Allow incoming port **443** to your PC:
+   - with a Cloudflare Tunnel (A): **UDP** only,
+   - with DynDNS (B): **TCP and UDP**.
+3. If your router has an **IPv6 firewall**, allow the same port there too.
+   Direct streams use IPv6 when they can.
+
+In the control panel, click **Run test** under **Test connection**. It shows
+what works and what is still missing.
+
+#### 6. Set the viewer password
+
+In the control panel, under **Viewer password**, enter the password for your
+friends (at least 4 characters) and click **Save password**.
+
+Changing the password logs out everyone who is watching. After 5 wrong
+passwords, a visitor has to wait (30 seconds, longer each time).
+
+Setup is done.
+
+### Going live
+
+1. Start `only-phil.exe`. Friends can now open the page and log in.
+2. In the control panel, under **Streams**, pick a window and click
+   **Add stream**. Or pick **New Chrome window (with its own sound)** to open
+   a new Chrome window that is streamed with only its own sound. You can enter
+   a start page for it.
+3. Send your friends the link and the password.
+4. To stop a stream, click **Stop**. To end everything, click
+   **Quit only-phil** (or use the tray icon).
+
+Tip: under **App**, turn on **Start with Windows**. only-phil then starts with
+only the tray icon, and the page is up whenever your PC is on.
+
+Each stream in the control panel has these settings:
+
+- **🔈 and the slider:** mute or turn down the stream **for you only**. Your
+  friends still hear it. This needs VB-CABLE.
+- **Sound from:** where the stream's sound comes from. *Automatic* takes the
+  window's app. If the sound is missing or wrong, pick the right app. ♪ marks
+  apps that play sound right now. **↻** refreshes the list.
+- **Quality:** the largest resolution (720p, 1080p, 1440p or **Window size**),
+  30 or 60 fps, and the bitrate. **Auto bitrate** is about 6 Mbit/s at 1080p
+  and 30 fps. Changes apply right away. New streams start with your last choice.
+
+**Don't minimize a streamed window.** Windows sends no picture of minimized
+windows, so your friends see a pause screen. Covering the window with other
+windows is fine.
+
+**Upload:** every friend gets every stream they watch from your PC. For
+example, 5 friends watching 3 streams at 6 Mbit/s need 90 Mbit/s of upload.
+Lower the quality or use the [Cloudflare relay](#optional-cloudflare-relay)
+if that's too much.
+
+#### Stream browser: extensions and logins
+
+A new Chrome window starts empty: no extensions, not logged in. To change that:
+
+1. Under **Stream browser**, click **Set up stream browser**.
+2. In the Chrome window that opens, install your extensions and log in to your
+   sites.
+3. Close that window.
+
+Every new Chrome window stream now starts with a copy of these extensions and
+logins. Your normal browser isn't affected. To change something later, click
+**Open stream browser**. **Reset stream profile** deletes it.
+
+#### Proxy for browser streams
+
+1. Under **Stream browser → Proxy**, enter a proxy, for example
+   `socks5://127.0.0.1:1080`.
+2. Under **Use it for**, choose **All sites** or **Only these sites**. For
+   *Only these sites*, list the sites, for example `*.example.com; *.example-cdn.com`.
+3. Click **Save proxy**.
+4. When you add a **New Chrome window**, tick **Use the proxy in this window**
+   if this window should use it.
+
+The setup window of the stream browser always uses the proxy. Chrome can't log
+in to SOCKS proxies with a username and password. Use this setting instead of a
+proxy extension.
+
+### Optional: Cloudflare relay
+
+By default, your PC sends every stream to every friend directly. The Cloudflare
+relay helps in two cases:
+
+- You have many friends watching and not enough upload.
+- Some friends can't connect directly, for example because their internet has
+  IPv4 only and yours is DS-Lite.
+
+Under **Streaming** in the control panel:
+
+- **Streams go: Through Cloudflare** sends each stream to Cloudflare once.
+  Cloudflare forwards it to all friends. No port needs to be open for the
+  streams.
+- **Relay IPv4-only friends** keeps streams direct. Only friends whose direct
+  connection fails go through Cloudflare.
+
+Cloudflare's first **1,000 GB per month are free**. After that, Cloudflare
+charges for the traffic. only-phil reads your usage from Cloudflare and
+**stops relaying when your monthly limit is reached**. Without the analytics
+token (step 3 below) it doesn't relay at all.
+
+Set it up once in the Cloudflare dashboard (a free account is enough):
+
+1. **Account ID:** open the [Cloudflare dashboard](https://dash.cloudflare.com/).
+   The Account ID is the 32-character code in the address bar right after
+   `dash.cloudflare.com/`.
+2. **Realtime app:** open
+   [**Realtime → Serverless SFU**](https://dash.cloudflare.com/?to=/:account/realtime/sfu),
+   create an app and copy its **App ID** and **App Secret**. The secret is
+   shown only once.
+3. **Analytics token:** open
+   [**My Profile → API Tokens**](https://dash.cloudflare.com/profile/api-tokens),
+   click **Create Token**, then **Create Custom Token**. Add the permission
+   **Account → Account Analytics → Read**, choose your account under
+   **Account Resources**, create the token and copy it.
+4. *Optional:* **TURN key**, for friends behind strict firewalls: open
+   [**Realtime → TURN Server**](https://dash.cloudflare.com/?to=/:account/realtime/turn),
+   create a key and copy its ID and secret.
+5. In the control panel, under **Cloudflare**, paste the values. Check
+   **Monthly limit (GB)** (950 by default) and **Billing period starts on day**.
+   Click **Save**.
+
+The **Traffic this month** box shows your usage. Cloudflare reports it a few
+minutes late. As a second safety net, set a budget alert in Cloudflare under
+**Manage Account → Billing → Billable Usage**.
+
+### Something doesn't work?
+
+| Problem | What to do |
+|---|---|
+| Friends can't open the page | Click **Run test** under **Test connection**. Check [step 4](#4-give-your-pc-a-web-address). With DynDNS, also check [step 5](#5-open-port-443-in-your-router). |
+| Friends get "502 Bad Gateway" | In Cloudflare, set the tunnel route's **Service URL** to `http://127.0.0.1:8080`. Check that only-phil is running. |
+| The tunnel status says the token isn't accepted | Copy the token again from [**Networking → Tunnels**](https://dash.cloudflare.com/?to=/:account/tunnels). |
+| The page opens, but streams stay black | Allow **UDP** 443 in your router, including the IPv6 firewall ([step 5](#5-open-port-443-in-your-router)). |
+| A friend sees "Your connection can't reach Phil's PC directly" | Their internet may have IPv4 only, or your router blocks incoming IPv6. Test from your phone on mobile data. Open UDP 443 in the IPv6 firewall, or set up the [Cloudflare relay](#optional-cloudflare-relay) and turn on **Relay IPv4-only friends**. |
+| A friend sees "traffic limit is used up" | Your monthly Cloudflare limit is reached. Raise it under **Cloudflare** or wait for the next billing period. Direct streams keep working. |
+| Friends see "Paused: Phil minimized this window" | Restore the window. Covering it is fine, minimizing isn't. |
+| Netflix, Disney+ and similar are black | These services block screen capture. This can't be changed. |
+| A stream has no sound, or says "All PC sound" | Pick the app under **Sound from**. Store apps often play sound from another process than their window. Per-app sound needs Windows 10 version 2004 or newer. |
+| The 🔈 button doesn't work | Install VB-CABLE ([step 2](#2-install-vb-cable)) and restart only-phil. Then run the [self-test](#self-test). |
+| An app stays silent after only-phil was killed or crashed | Wait a few seconds: only-phil puts the app back on your speakers by itself. If it stays silent, start only-phil again. Or open **Settings → System → Sound → Volume mixer** and set the app's output device to **Default**. |
+| A stream's Chrome window is logged out or misses an extension | Set up the [stream browser](#stream-browser-extensions-and-logins), close its window, then start the stream again. |
+| "Close the stream browser setup window first" | Close the stream browser's setup window, then try again. |
+| "Install Google Chrome to use browser streams" | Install Google Chrome ([step 3](#3-install-google-chrome)) and try again. |
+| only-phil shows "couldn't start" | The message names the problem and the settings file. A damaged settings file is renamed to `settings.toml.broken`, and only-phil starts with default settings. |
+| "Too many attempts, try again in …" on the login page | Someone entered a wrong password 5 times. Wait the time shown, then use the right password. |
+
+### Self-test
+
+The self-test checks that per-app sound and "mute for me" work on your PC.
+
+1. Right-click the Start button and open **Terminal**.
+2. Go to the folder with `only-phil.exe` and run:
+
+   ```
+   .\only-phil.exe selftest audio
+   ```
+
+3. A Chrome window plays a tone for about 15 seconds. Keep other sound off
+   meanwhile.
+4. The result says **PASS** or **FAIL**. It is also saved as
+   `selftest-audio.txt` in `%LOCALAPPDATA%\only-phil`.
+
+---
+
+## Development
+
+You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) (LTS).
+
+```sh
+cd web && npm ci && npm run build && cd ..   # build the web pages
+ONLY_PHIL_UDP_PORT=50443 cargo run           # control panel: http://127.0.0.1:8090
+                                             # viewer page:   http://127.0.0.1:8080
+```
+
+On Linux and macOS, only-phil streams test patterns instead of windows, so you
+can try everything except capture without Windows. For live reload of the web
+pages, run `npm run dev` in `web/`.
+
+CI (GitHub Actions, Windows) checks formatting, runs clippy and the tests, and
+uploads `only-phil.exe` and its debug symbols (`only_phil.pdb`) as a build
+artifact.
+
+**Releasing:** set `version` in `Cargo.toml`, commit, then push a matching tag:
+
+```sh
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+GitHub Actions builds `only-phil.exe` and publishes it as a GitHub Release.
+The build fails if the tag doesn't match the version in `Cargo.toml`.
+
+How it works inside: [docs/design.md](docs/design.md).
+
+## License
+
+MIT or Apache-2.0, at your choice: [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE).

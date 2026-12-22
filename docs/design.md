@@ -1,0 +1,205 @@
+# Design
+
+Notes for developers: what only-phil is made of and why. The code is the
+reference for details.
+
+## Overview
+
+One Windows binary, `only-phil.exe`, is the whole server. It:
+
+1. captures selected windows (video) and the sound of their processes,
+2. encodes them (H.264 and Opus),
+3. serves the viewer page and the local control panel,
+4. sends the streams to viewers over WebRTC, directly or through Cloudflare's
+   Realtime SFU.
+
+Viewers control their own layout. The streamer controls what is streamed.
+
+## Key decisions
+
+| Topic | Decision | Why |
+|---|---|---|
+| Language | Rust; the two web pages in TypeScript | Layout UI needs browser libraries; everything heavy is Rust. |
+| Viewer layout | dockview-core, built with Vite, embedded with `rust-embed` | Tiling, floating and pop-out panels out of the box; one exe. |
+| Control panel | Local web page on `127.0.0.1:8090` plus a tray icon | One UI technology, nothing to install. |
+| Video capture | Windows Graphics Capture (`windows-capture`) | Per window, GPU-backed, works for games and covered windows. |
+| Audio capture | Process-tree loopback (Windows 10 2004+), system loopback as fallback | Per-app sound without hooking the app. |
+| Mute for the streamer only | Route streamed processes to VB-CABLE; play a local monitor with per-stream mute and volume | The sound must leave the speakers but stay capturable. |
+| Browser streams | Installed Google Chrome with its own `--user-data-dir` per stream | Own profile means own process tree, so its sound can be captured alone. Embedded Chromium is too big and has no DRM. |
+| Browser proxy | Chrome flags per stream window: `--proxy-server` (all sites) or a generated PAC script (listed sites only) | A proxy extension's settings didn't carry over into the copied profiles; the streamer picks the proxy per window. |
+| Encoding | Media Foundation H.264 (hardware first, software fallback), two independent encodes per stream ("hi" and "lo"); Opus via `opus-pure` | Separate encodes keep the sender simple; viewers pick a layer per tile. |
+| WebRTC | `str0m` (sans-IO), ICE-lite, server is always the offerer, one UDP port (443 by default) | One port to open; UDP 443 passes most networks. |
+| Web access | Cloudflare Tunnel (runs `cloudflared`) or DynDNS with Let's Encrypt (`rustls-acme`) | The Tunnel works behind DS-Lite and needs no port forwarding for the page. |
+| Media path | Direct (default) or Cloudflare Realtime SFU; opt-in relay for viewers whose direct connection fails | Direct is free; the SFU needs upload only once per stream and reaches IPv4-only viewers. |
+| Video through the Tunnel | Never | Tunnel hostnames carry no UDP, and Cloudflare's terms forbid video through the proxy on non-Enterprise plans. |
+| Access | One shared viewer password (min. 4 characters), hashed with Argon2; session cookie. Failed logins are limited per client (5 in 10 min, then 30 s lockout doubling up to 15 min; client = `CF-Connecting-IP` behind the Tunnel) and globally (30/min). A new password logs out open viewers. | Simplest for friends, safe enough on the internet. |
+| Crypto and TLS | str0m with `wincrypto` (Windows CNG) on Windows, `rust-crypto` elsewhere; `reqwest` with `native-tls` | No C code in the Windows build, except ring for ACME (default feature `acme`). |
+| Release | Tag `vX.Y.Z` publishes `only-phil.exe` (static CRT) as a GitHub Release; CI builds also keep `only_phil.pdb` as an artifact | Download and run, no installer. |
+
+## Modules
+
+| Path | What it does |
+|---|---|
+| `src/main.rs` | Startup, listeners, media dispatch, shutdown |
+| `src/config.rs` | Settings (`settings.toml`), browser proxy flags |
+| `src/auth.rs` | Viewer password and sessions |
+| `src/media/` | Stream registry, quality settings and layers |
+| `src/server/viewer.rs` | Viewer page, login, signaling WebSocket |
+| `src/server/control.rs` | Control panel API |
+| `src/server/assets.rs` | Embedded web files |
+| `src/transport/direct.rs` | Direct WebRTC to each viewer |
+| `src/transport/cloudflare/` | SFU API (`api.rs`), publisher, relayed viewers, usage limit |
+| `src/net/tunnel.rs` | Downloads and supervises `cloudflared` |
+| `src/net/dyndns.rs`, `stun.rs`, `https.rs` | DynDNS updates, public IPv4 via STUN, HTTPS with Let's Encrypt |
+| `src/net/reachability.rs` | The control panel's connection test |
+| `src/platform/mod.rs` | Platform interface, subcommands, data dir |
+| `src/platform/convert.rs` | BGRA to NV12 scaling |
+| `src/platform/stream_profile.rs` | The Chrome stream profile template and its copies |
+| `src/platform/test_pattern.rs`, `tone.rs` | Test sources outside Windows |
+| `src/platform/windows/` | Capture, encoder, browser, tray, autostart, self-test, watchdog |
+| `src/platform/windows/audio/` | Capture, sessions, routing (`route.rs`), local monitor |
+| `web/src/viewer.ts`, `web/src/control.ts` | Viewer page and control panel |
+
+## Signaling
+
+JSON over the WebSocket `/api/ws` on the viewer port (session cookie required).
+
+| Direction | Message | Meaning |
+|---|---|---|
+| server → browser | `{type:"streams", streams:[{id,title}]}` | Live streams; sent on connect and on every change. |
+| server → browser | `{type:"transport", kind:"direct"\|"relay", ice_servers}` | Media path; sent before the first offer. The browser creates a new peer connection. |
+| server → browser | `{type:"offer", sdp, tracks?}` | New offer. `tracks` (relay only) maps each `mid` to a stream and kind. |
+| server → browser | `{type:"closed", reason}` | Media connection lost; the browser reconnects. |
+| server → browser | `{type:"stream_state", stream, paused}` | `paused` is a reason (`"minimized"`) or `null`. |
+| server → browser | `{type:"error", code, message}` | Media can't be delivered; shown to the viewer. |
+| browser → server | `{type:"answer", sdp}` | Answer to the last offer. |
+| browser → server | `{type:"subscribe", streams:[ids]}` | Streams the viewer has open and not paused; others get no media. |
+| browser → server | `{type:"quality", stream, layer:"hi"\|"lo"}` | Layer per stream: the viewer's choice, or picked from the tile width with "Auto". |
+| browser → server | `{type:"direct_failed"}` | The direct connection didn't come up within 10 s or failed. |
+
+## Control panel safety
+
+The control panel has no password. It listens only on `127.0.0.1`, rejects a
+`Host` header other than `localhost`, `127.0.0.1` or `[::1]` on its port (DNS
+rebinding), and rejects state-changing requests that aren't JSON or come from
+another `Origin`. The viewer port never serves `control.html`. Requests
+through the Tunnel arrive from localhost, so the control panel has its own
+port.
+
+## Cloudflare
+
+**Tunnel.** only-phil downloads `cloudflared` from GitHub's latest release into
+its data dir and runs `cloudflared tunnel --no-autoupdate run` with the token in
+`TUNNEL_TOKEN`. It reads the log for the status, restarts with a backoff, and
+kills a leftover `cloudflared` from a crash on the next start (pid file). The
+viewer page also listens on `[::1]:8080`, because a route to `localhost` may
+resolve to IPv6.
+
+**Relay.** The PC publishes each stream to the SFU as one video track with two
+simulcast layers (rid `h` and `l`) and one audio track. Each relayed viewer
+gets its own SFU session. The publisher runs only while a relayed viewer exists
+(plus 30 s grace).
+
+**Usage limit.** Cloudflare has no hard spending cap for Realtime, so
+only-phil enforces a monthly limit itself (default 950 GB of the free
+1,000 GB):
+
+- It adds up `sum.egressBytes` of the GraphQL datasets
+  `callsUsageAdaptiveGroups` (SFU, undocumented) and
+  `callsTurnUsageAdaptiveGroups` (TURN) for the billing period. Both were
+  verified against a real account. An empty result means 0 bytes.
+- The datasets are queried directly. Schema introspection fails with API
+  tokens, because a token only sees the part of the schema it may use.
+- Usage is checked before a viewer is relayed and every 5 minutes while
+  relaying. At the limit, all relayed media stops and new relayed viewers are
+  refused. If the query fails, relaying is refused too.
+- After a failed query, `/user/tokens/verify` and
+  `/accounts/{id}/tokens/verify` tell a rejected token apart from a missing
+  permission, and the control panel says which.
+- GraphQL analytics lag a few minutes; the Billable Usage API doesn't list
+  Realtime and isn't used.
+- The billing period starts on a configurable day (1 to 28), UTC.
+
+## Windows notes
+
+- **Window list:** `EnumWindows`, roughly what Alt+Tab shows; only-phil's own
+  windows are left out.
+- **Frames:** the capture thread keeps only the newest frame. The video thread
+  encodes at the stream's frame rate and repeats the last frame at least once
+  per second, so new viewers get a keyframe from a static window.
+- **Scaling:** CPU bilinear BGRA to NV12, BT.601 limited range, sizes aligned
+  down to multiples of 16. "hi" follows the stream's quality setting; "lo" is
+  at most 640×360, 1 Mbit/s, 30 fps. A layer's encoder is rebuilt when the
+  window size has been stable for 10 frames.
+- **Encoder:** hardware MFTs first (async), then Microsoft's software MFT.
+  CBR, low latency, baseline profile, GOP 2 s. A layer falls back to software
+  after an error or 3 s without output.
+- **Minimized windows** deliver no frames. The video thread checks `IsIconic`
+  every 500 ms and tells viewers (`stream_state`) and the control panel.
+- **Audio:** 48 kHz stereo, Opus in 20 ms packets on a wall clock, silence
+  filled, backlog at most 100 ms. "Sound from" can switch to any app with an
+  audio session or to all PC sound without a gap.
+- **Routing to VB-CABLE:** uses the undocumented
+  `IAudioPolicyConfigFactory::SetPersistedDefaultAudioEndpoint` (the way
+  EarTrumpet does it), with a fallback IID for builds before 21390. The process
+  tree is re-scanned every second. Routing happens only when per-app capture
+  works.
+- **Routing journal:** `audio-routing.json` lists each routed process (pid,
+  exe, previous device, owning only-phil pid, time), guarded across processes
+  by the named mutex `Local\only-phil-audio-journal`. A restore pass (at
+  start, every 5 s, and in the watchdog) only touches entries whose owner has
+  ended, or the own run's entries that no stream uses anymore (a refused
+  restore is retried). The device seems to be stored per process; to be safe,
+  an entry of an ended process is checked against running processes of the
+  same program (reset if they still report VB-CABLE) and dropped after 7
+  days at most.
+- **Watchdog:** at startup only-phil runs `only-phil.exe watchdog-launch <pid>`,
+  which starts `only-phil.exe watchdog <pid>` and exits. The watchdog is then
+  not a child of only-phil, so ending only-phil in Task Manager doesn't end it.
+  It waits for only-phil to exit. If the journal still lists running
+  processes, it restores them, retrying for up to 10 minutes. After a normal
+  exit the journal is empty and the watchdog ends at once.
+- **PROPVARIANT lesson:** the process-loopback activation PROPVARIANT points at
+  a stack blob, so it must never be dropped (`PropVariantClear` would free it
+  and corrupt the heap); it lives in a `ManuallyDrop`.
+- **Browser streams:** Chrome is found via registry App Paths, then the usual
+  install folders. Each stream gets a throwaway profile in a kill-on-close job
+  object, with flags that keep it rendering while covered.
+- **Stream profile:** a template profile in `<data dir>/chrome-stream-profile`
+  is set up in a normal Chrome window ("Set up stream browser"). Each stream
+  copies it, skipping caches and lock files but keeping `Local State` (cookie
+  key). While the setup window is open, browser streams are refused.
+- **Autostart:** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value
+  `only-phil`, with `--autostart` (tray icon only, no browser tab).
+- **Data dir:** `%LOCALAPPDATA%\only-phil`: log (`only-phil.log`), browser
+  profiles, routing journal, self-test report, `cloudflared`, ACME
+  certificates. Settings are in `%APPDATA%\only-phil\settings.toml`.
+- **Known limits:** UWP apps under `ApplicationFrameHost.exe` need "Sound from"
+  set by hand. DRM video shows black. Local addresses are read once at
+  startup, so a new IPv6 prefix needs a restart.
+
+## Development aids
+
+Outside Windows, the sources are test patterns (`openh264`) and a tone, so
+everything except capture runs on Linux and macOS.
+
+| Variable | Effect |
+|---|---|
+| `ONLY_PHIL_CONFIG_DIR` | Settings directory (also used for `cloudflared` and certificates) |
+| `ONLY_PHIL_DATA_DIR` | Data dir for logs, browser profiles, journal, self-test |
+| `ONLY_PHIL_UDP_PORT` | UDP port for media (443 needs privileges on Linux) |
+| `ONLY_PHIL_LOOPBACK=1` | Also offer `127.0.0.1` as a media address |
+| `ONLY_PHIL_NO_BROWSER` | Don't open the control panel on start |
+| `ONLY_PHIL_NO_AUDIO` | Windows: streams without sound |
+| `ONLY_PHIL_NO_ROUTING` | Windows: don't route to VB-CABLE |
+| `ONLY_PHIL_SOFTWARE_ENCODER` | Windows: software H.264 encoder only |
+| `ONLY_PHIL_CF_SFU_URL`, `ONLY_PHIL_CF_API_URL` | Point the Realtime API and the GraphQL API at test servers |
+| `ONLY_PHIL_ACME_STAGING` | Use Let's Encrypt's staging directory |
+
+Other notes:
+
+- `web/scripts/extract-dockview-css.mjs` extracts dockview's CSS (shipped only
+  inside its UMD bundle) before each web build.
+- `build.rs` creates an empty `web/dist` so the crate builds before the web UI.
+- To check the Windows build from Linux without the Windows SDK:
+  `cargo check --target x86_64-pc-windows-msvc --no-default-features`.
