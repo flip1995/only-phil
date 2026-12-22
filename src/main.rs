@@ -331,7 +331,7 @@ fn install_crash_handler() {
 }
 
 /// Points for watching: every few seconds, the accounts with a stream open
-/// on a visible page get the time added (see [`game::Game::award`]).
+/// get the time added (see [`game::Game::award`]).
 fn start_points(game: Arc<game::Game>, registry: Arc<Registry>) {
     tokio::spawn(async move {
         let step = (game::award_interval_secs() / 10).clamp(1, 10);

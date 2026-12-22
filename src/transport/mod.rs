@@ -84,7 +84,4 @@ pub enum ClientMsg {
     Quality { stream: StreamId, layer: Layer },
     /// The direct connection didn't come up (e.g. the viewer has IPv4 only).
     DirectFailed,
-    /// Whether the page is visible (sent on connect and on change; only
-    /// visible pages earn points). Handled by the viewer server.
-    Visibility { visible: bool },
 }

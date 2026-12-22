@@ -528,7 +528,7 @@ impl Viewer {
                 }
             }
             // Handled by the signaling layer (switch to the relay).
-            ClientMsg::DirectFailed | ClientMsg::Visibility { .. } => {}
+            ClientMsg::DirectFailed => {}
         }
     }
 

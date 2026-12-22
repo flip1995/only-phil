@@ -462,10 +462,6 @@ async fn handle_socket(state: AppState, socket: WebSocket, prefer_relay: bool, v
             Message::Close(_) => break,
             _ => continue,
         };
-        if let ClientMsg::Visibility { visible } = &msg {
-            seat.set_visible(*visible);
-            continue;
-        }
         if let (false, ClientMsg::Subscribe { streams }) = (matches!(media, Media::None), &msg) {
             seat.watch(streams);
         }

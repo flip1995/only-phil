@@ -1,7 +1,7 @@
 //! Friend accounts, points and predictions.
 //!
 //! Friends who logged in with the viewer password can create an account.
-//! While they watch (a stream open, not paused, the page visible) they earn
+//! While they watch (a stream open and not paused) they earn
 //! [`AWARD`] points every [`award_interval_secs`]. Phil (or a friend, for
 //! [`BUY_COST`] points) starts a multiple-choice prediction, friends put
 //! points on an answer, and the winners share the pot (see [`predictions`]).

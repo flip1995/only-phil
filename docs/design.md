@@ -83,7 +83,6 @@ JSON over the WebSocket `/api/ws` on the viewer port (session cookie required).
 | browser → server | `{type:"subscribe", streams:[ids]}` | Streams the viewer has open and not paused; others get no media. |
 | browser → server | `{type:"quality", stream, layer:"hi"\|"lo"}` | Layer per stream: the viewer's choice, or picked from the tile width with "Auto". |
 | browser → server | `{type:"direct_failed"}` | The direct connection didn't come up within 10 s or failed. |
-| browser → server | `{type:"visibility", visible}` | Whether the page is visible; sent on connect and on change. Only visible pages earn points. |
 
 ## Wrapped stats
 
@@ -117,7 +116,7 @@ bets and payouts. Both are rewritten after each change (temp file + rename).
 Account logins share the viewer login's guessing limit.
 
 Points: every few seconds a task adds the elapsed time for each account that
-has a stream open on a visible page (per account, however many pages);
+has a stream open and not paused, also in a background tab (per account, however many pages);
 every 5 minutes of that earn 100 points (`ONLY_PHIL_POINTS_INTERVAL_SECS`
 shortens it for development).
 

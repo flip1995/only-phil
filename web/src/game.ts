@@ -187,7 +187,7 @@ export class GameUi {
     });
     return [
       el("div", { className: "account-points" }, el("strong", {}, stars(a.points)), el("span", { className: "hint" }, ` · ${a.username}`)),
-      el("p", { className: "hint" }, "100 ★ for every 5 minutes you watch with the page in front."),
+      el("p", { className: "hint" }, "100 ★ for every 5 minutes you watch a stream."),
       el("label", { className: "row" }, show, "Show predictions"),
       ...(a.opted_out ? [el("p", { className: "hint" }, "Points keep counting while predictions are hidden.")] : []),
       ...(a.opted_out ? [] : [ask]),

@@ -101,25 +101,13 @@ struct Audience {
 }
 
 /// One open viewer page.
+#[derive(Default)]
 struct Page {
     streams: HashSet<StreamId>,
     /// The friend's account, if logged in to one.
     name: Option<String>,
     /// Watching through the Cloudflare relay.
     relay: bool,
-    /// The page is visible (not a background tab or minimized window).
-    visible: bool,
-}
-
-impl Default for Page {
-    fn default() -> Self {
-        Self {
-            streams: HashSet::new(),
-            name: None,
-            relay: false,
-            visible: true,
-        }
-    }
 }
 
 /// What is streamed and watched right now (for the yearly stats).
@@ -163,10 +151,6 @@ impl AudienceSeat {
 
     pub fn set_relay(&self, relay: bool) {
         self.with_page(|p| p.relay = relay);
-    }
-
-    pub fn set_visible(&self, visible: bool) {
-        self.with_page(|p| p.visible = visible);
     }
 }
 
@@ -255,15 +239,15 @@ impl Registry {
         }
     }
 
-    /// Accounts watching right now: a stream open (and not paused) on a
-    /// visible page. They earn points.
+    /// Accounts watching right now: a stream open (and not paused), also in
+    /// a background tab. They earn points.
     pub fn watching_accounts(&self) -> HashSet<String> {
         self.audience
             .lock()
             .unwrap()
             .pages
             .values()
-            .filter(|p| p.visible && !p.streams.is_empty())
+            .filter(|p| !p.streams.is_empty())
             .filter_map(|p| p.name.clone())
             .collect()
     }
@@ -553,15 +537,16 @@ mod tests {
             registry.online(),
             vec![Some("Anna".into()), Some("Max".into())]
         );
-        // Points: a named, visible page with a stream open.
+        // Points: a named page with a stream open.
         assert_eq!(
             registry.watching_accounts(),
             HashSet::from(["Max".to_owned(), "Anna".to_owned()])
         );
-        a.set_visible(false);
         b.watch(&[]);
-        assert!(registry.watching_accounts().is_empty());
-        a.set_visible(true);
+        assert_eq!(
+            registry.watching_accounts(),
+            HashSet::from(["Max".to_owned()])
+        );
         b.watch(&[2]);
         // A closed page no longer counts.
         drop(b);

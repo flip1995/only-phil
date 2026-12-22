@@ -39,7 +39,7 @@ is the cause. **Export JSON** saves the numbers to send to Phil.
 
 **Account and points (optional).** Under **Account ▾** at the top, create an
 account with a name and password (or log in to it). Phil then sees who is
-watching, and while you watch (a stream open, the page in front) you collect
+watching, and while you watch (a stream open, not paused) you collect
 100 ★ every 5 minutes. Your account and points stay on Phil's PC; only a hash
 of your password is stored.
 

@@ -235,8 +235,6 @@ class Viewer {
       if (this.restored) localStorage.setItem(LAYOUT_KEY, JSON.stringify(this.api.toJSON()));
     });
 
-    // Only a visible page earns points.
-    document.addEventListener("visibilitychange", () => this.sendVisibility());
     this.connect();
     (window as unknown as { onlyPhil: Viewer }).onlyPhil = this;
   }
@@ -294,7 +292,6 @@ class Viewer {
     const relay = sessionStorage.getItem(DIRECT_FAILED_KEY) === "1" ? "?relay=1" : "";
     const ws = new WebSocket(`${proto}://${location.host}/api/ws${relay}`);
     this.ws = ws;
-    ws.onopen = () => this.sendVisibility();
 
     ws.onmessage = (event) => {
       const msg: ServerMsg = JSON.parse(event.data);
@@ -442,10 +439,6 @@ class Viewer {
     // The server forgets nothing, but a new connection starts from scratch.
     this.sendSubscribe();
     for (const [stream, layer] of this.layers) this.send({ type: "quality", stream, layer });
-  }
-
-  sendVisibility() {
-    this.send({ type: "visibility", visible: document.visibilityState === "visible" });
   }
 
   send(msg: object) {
