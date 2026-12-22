@@ -336,6 +336,8 @@ impl Registry {
 mod tests {
     use super::*;
 
+    // Test patterns are a Linux development source.
+    #[cfg(not(windows))]
     #[test]
     fn rename_changes_what_viewers_see() {
         let (media_tx, _media_rx) = mpsc::channel(16);
