@@ -1,4 +1,6 @@
-//! A year's numbers for the Wrapped page, from the collector's lines.
+//! A year's numbers for the Wrapped page, from the collector's lines, read
+//! once in time order. With an account name, also that friend's own year
+//! ([`You`]).
 //!
 //! Evenings run from 06:00 to 06:00 local time, so a stream that goes past
 //! midnight still counts for the evening it started. A session is streaming
@@ -100,6 +102,39 @@ pub struct Person {
     pub evenings: u32,
 }
 
+/// One friend's own year (only sent to that friend).
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct You {
+    pub name: String,
+    pub hours: f64,
+    pub evenings: u32,
+    /// The stream they watched most.
+    pub favorite: Option<Ranked>,
+    /// Their place by watch hours, among `of` friends with an account.
+    pub rank: Option<u32>,
+    pub of: u32,
+    /// The latest they watched (counted past midnight).
+    pub latest: Option<TimeOfNight>,
+    /// Their longest stretch of watching (gaps under 10 minutes).
+    pub longest: Option<Session>,
+    /// Points earned by watching.
+    pub points: u64,
+    /// Predictions they put points on, and won (got back more than staked).
+    pub bets: u32,
+    pub won: u32,
+    pub biggest_win: Option<Pick>,
+    /// Their biggest single stake.
+    pub boldest_bet: Option<Pick>,
+    /// Points won minus points lost on predictions.
+    pub net: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Pick {
+    pub question: String,
+    pub points: u64,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct NightOwl {
     pub name: String,
@@ -171,7 +206,33 @@ fn top_label(labels: &HashMap<String, f64>) -> Option<String> {
 }
 
 /// Sums up a year. Lines may come in any order of kinds but in time order.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn summarize(year: i32, lines: impl IntoIterator<Item = Line>) -> Summary {
+    summarize_for(year, lines, None).0
+}
+
+/// What [`summarize_for`] tracks about the asking friend.
+#[derive(Default)]
+struct YouAcc {
+    secs: f64,
+    evenings: BTreeSet<Date>,
+    latest: Option<Late>,
+    labels: HashMap<String, f64>,
+    session: Option<SessionAcc>,
+    longest: Option<Session>,
+    points: u64,
+    bet_ids: BTreeSet<u64>,
+    /// Per prediction: question, staked, got back (the last line wins).
+    preds: BTreeMap<u64, (String, u64, u64)>,
+}
+
+/// [`summarize`], plus `user`'s own year if they have any data in it.
+pub fn summarize_for(
+    year: i32,
+    lines: impl IntoIterator<Item = Line>,
+    user: Option<&str>,
+) -> (Summary, Option<You>) {
+    let mut you = YouAcc::default();
     let mut out = Summary {
         year,
         ..Summary::default()
@@ -211,8 +272,26 @@ pub fn summarize(year: i32, lines: impl IntoIterator<Item = Line>) -> Summary {
             frames,
         } = line
         else {
-            if let Line::Exit { .. } = line {
-                out.unexpected_exits += 1;
+            match line {
+                Line::Exit { .. } => out.unexpected_exits += 1,
+                Line::Pts { user: u, n, .. } if Some(u.as_str()) == user => you.points += n,
+                Line::Bet { user: u, id, .. } if Some(u.as_str()) == user => {
+                    you.bet_ids.insert(id);
+                }
+                Line::Pred {
+                    id,
+                    question,
+                    payouts,
+                    ..
+                } => {
+                    if let Some((_, staked, got)) =
+                        payouts.iter().find(|(u, _, _)| Some(u.as_str()) == user)
+                    {
+                        you.bet_ids.insert(id);
+                        you.preds.insert(id, (question, *staked, *got));
+                    }
+                }
+                _ => {}
             }
             continue;
         };
@@ -263,13 +342,53 @@ pub fn summarize(year: i32, lines: impl IntoIterator<Item = Line>) -> Summary {
             }
         }
 
-        // Audience.
-        viewer_secs += online.len() as f64 * secs;
-        let count = online.len() as u32;
+        // Audience: an account counts once however many pages it has open.
+        let mut named: Vec<&String> = online.iter().flatten().collect();
+        named.sort_unstable();
+        named.dedup();
+        let guests = online.iter().filter(|n| n.is_none()).count();
+        let count = (named.len() + guests) as u32;
+        viewer_secs += f64::from(count) * secs;
         if count > 0 && peak.as_ref().is_none_or(|(p, _, _)| count > *p) {
             peak = Some((count, day, online.clone()));
         }
-        for name in online.iter().flatten() {
+        if let Some(me) = user.filter(|me| named.iter().any(|n| n.as_str() == *me)) {
+            you.secs += secs;
+            you.evenings.insert(day);
+            let late = lateness(end, tz);
+            if you.latest.is_none_or(|(l, _, _)| late > l) {
+                you.latest = Some((late, end, tz));
+            }
+            for stream in &streams {
+                if stream.viewers.iter().flatten().any(|v| v == me) {
+                    *you.labels.entry(stream.label.clone()).or_default() += secs;
+                }
+            }
+            match &mut you.session {
+                Some(open) if ts - open.end.0 < SESSION_GAP_SECS => open.end = (end, tz),
+                _ => {
+                    if let Some(done) = you.session.take() {
+                        let done = done.finish();
+                        if you.longest.as_ref().is_none_or(|l| done.hours > l.hours) {
+                            you.longest = Some(done);
+                        }
+                    }
+                    you.session = Some(SessionAcc {
+                        start: (ts, tz),
+                        end: (end, tz),
+                        labels: HashMap::new(),
+                    });
+                }
+            }
+            if let Some(open) = &mut you.session {
+                for stream in &streams {
+                    if stream.viewers.iter().flatten().any(|v| v == me) {
+                        *open.labels.entry(stream.label.clone()).or_default() += secs;
+                    }
+                }
+            }
+        }
+        for name in named {
             let person = people.entry(name.clone()).or_default();
             person.secs += secs;
             person.evenings.insert(day);
@@ -380,7 +499,70 @@ pub fn summarize(year: i32, lines: impl IntoIterator<Item = Line>) -> Summary {
     out.relay_hours = round1(out.relay_hours);
     out.relay_evenings = relay_evenings.len() as u32;
     out.gb_direct = (bytes as f64 / 1e9 * 100.0).round() / 100.0;
-    out
+    let you = user.and_then(|me| finish_you(me, you, &out));
+    (out, you)
+}
+
+/// The friend's own numbers, if they watched or played this year.
+fn finish_you(me: &str, mut acc: YouAcc, out: &Summary) -> Option<You> {
+    if acc.secs == 0.0 && acc.points == 0 && acc.bet_ids.is_empty() {
+        return None;
+    }
+    if let Some(done) = acc.session.take() {
+        let done = done.finish();
+        if acc.longest.as_ref().is_none_or(|l| done.hours > l.hours) {
+            acc.longest = Some(done);
+        }
+    }
+    let rank = out
+        .people
+        .iter()
+        .position(|p| p.name == me)
+        .map(|i| i as u32 + 1);
+    let favorite = acc
+        .labels
+        .iter()
+        .filter(|(_, s)| **s > 0.0)
+        .max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(label, s)| Ranked {
+            label: label.clone(),
+            hours: round1(s / 3600.0),
+        });
+    let preds: Vec<&(String, u64, u64)> = acc.preds.values().collect();
+    let pick = |(q, points): (&String, u64)| Pick {
+        question: q.clone(),
+        points,
+    };
+    Some(You {
+        name: me.to_owned(),
+        hours: round1(acc.secs / 3600.0),
+        evenings: acc.evenings.len() as u32,
+        favorite,
+        rank,
+        of: out.people.len() as u32,
+        latest: acc.latest.map(|(_, ts, tz)| TimeOfNight {
+            date: evening(ts - 1, tz).to_string(),
+            time: clock(ts, tz),
+        }),
+        longest: acc.longest,
+        points: acc.points,
+        bets: acc.bet_ids.len() as u32,
+        won: preds.iter().filter(|(_, staked, got)| got > staked).count() as u32,
+        biggest_win: preds
+            .iter()
+            .filter(|(_, staked, got)| got > staked)
+            .max_by_key(|(_, staked, got)| got - staked)
+            .map(|(q, staked, got)| pick((q, got - staked))),
+        boldest_bet: preds
+            .iter()
+            .filter(|(_, staked, _)| *staked > 0)
+            .max_by_key(|(_, staked, _)| *staked)
+            .map(|(q, staked, _)| pick((q, *staked))),
+        net: preds
+            .iter()
+            .map(|(_, staked, got)| *got as i64 - *staked as i64)
+            .sum(),
+    })
 }
 
 /// The index of the biggest value, if any is above zero.
@@ -510,6 +692,106 @@ mod tests {
         assert_eq!(s.evenings, 4);
         assert_eq!(s.first.as_deref(), Some("2026-03-14"));
         assert_eq!(s.last.as_deref(), Some("2026-03-17"));
+    }
+
+    #[test]
+    fn your_own_year() {
+        let day = 86_400;
+        let mut lines = stretch(
+            SAT_20_UTC,
+            120,
+            0,
+            "Bundesliga",
+            &[Some("Max"), Some("Anna")],
+        );
+        // Anna leaves for 15 minutes on the second evening: two sessions.
+        lines.extend(stretch(
+            SAT_20_UTC + day,
+            30,
+            0,
+            "F1",
+            &[Some("Anna"), Some("Anna")],
+        ));
+        lines.extend(stretch(
+            SAT_20_UTC + day + 45 * 60,
+            200,
+            60,
+            "F1",
+            &[Some("Anna")],
+        ));
+        lines.push(Line::Pts {
+            ts: SAT_20_UTC,
+            tz: 0,
+            user: "Anna".into(),
+            n: 100,
+        });
+        lines.push(Line::Pts {
+            ts: SAT_20_UTC,
+            tz: 0,
+            user: "Max".into(),
+            n: 900,
+        });
+        let pred = |id, staked, got, state: &str| Line::Pred {
+            ts: SAT_20_UTC,
+            tz: 0,
+            id,
+            question: format!("Q{id}"),
+            state: state.into(),
+            winner: None,
+            payouts: vec![("Anna".into(), staked, got), ("Max".into(), 50, 0)],
+        };
+        lines.push(pred(1, 300, 900, "resolved"));
+        lines.push(pred(2, 500, 0, "resolved"));
+        lines.push(pred(3, 200, 600, "resolved"));
+        // Prediction 3 was undone later: nothing won, nothing lost.
+        lines.push(pred(3, 200, 200, "refunded"));
+        lines.push(Line::Bet {
+            ts: SAT_20_UTC,
+            tz: 0,
+            user: "Anna".into(),
+            id: 4,
+            answer: 0,
+            n: 100,
+        });
+        let (summary, you) = summarize_for(2026, lines.clone(), Some("Anna"));
+        let you = you.unwrap();
+        assert_eq!(you.name, "Anna");
+        // 2 h + 0.5 h + 3.3 h; a second tab doesn't count twice.
+        assert_eq!(you.hours, 5.8);
+        assert_eq!(you.evenings, 2);
+        assert_eq!((you.rank, you.of), (Some(1), 2));
+        assert_eq!(summary.people[0].name, "Anna");
+        let favorite = you.favorite.unwrap();
+        assert_eq!((favorite.label.as_str(), favorite.hours), ("F1", 3.8));
+        let longest = you.longest.unwrap();
+        assert_eq!((longest.hours, longest.label.as_deref()), (3.3, Some("F1")));
+        // The second stretch ends 00:05 UTC, at UTC+1 that's 01:05.
+        assert_eq!(you.latest.unwrap().time, "01:05");
+        assert_eq!(you.points, 100);
+        assert_eq!((you.bets, you.won), (4, 1));
+        assert_eq!(
+            you.biggest_win.unwrap(),
+            Pick {
+                question: "Q1".into(),
+                points: 600
+            }
+        );
+        assert_eq!(
+            you.boldest_bet.unwrap(),
+            Pick {
+                question: "Q2".into(),
+                points: 500
+            }
+        );
+        assert_eq!(you.net, 600 - 500);
+        // Max: second place, lost 150 points on predictions.
+        let max = summarize_for(2026, lines.clone(), Some("Max")).1.unwrap();
+        assert_eq!(
+            (max.rank, max.points, max.net, max.won),
+            (Some(2), 900, -150, 0)
+        );
+        // Someone without any data gets no personal year.
+        assert!(summarize_for(2026, lines, Some("Lea")).1.is_none());
     }
 
     #[test]

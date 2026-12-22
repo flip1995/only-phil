@@ -1,10 +1,14 @@
 //! "only-phil Wrapped": a yearly look back, collected on this PC only.
 //!
 //! While anything is streamed or watched, a collector appends one JSON line
-//! per minute to `<data dir>/wrapped/<year>.jsonl` (see [`Line`]). The
-//! Wrapped page asks for a [`summary::Summary`] of a year, computed by
-//! reading that file once. Nothing leaves the PC except that summary, which
-//! only logged-in friends can load.
+//! per minute to `<data dir>/wrapped/<year>.jsonl` (see [`Line`]); points and
+//! predictions add their own lines when they happen. The raw minutes are
+//! kept, so new numbers can be computed for past years later. The Wrapped
+//! page asks for a [`summary::Summary`] of a year (plus the asking friend's
+//! own numbers), computed by reading the file once, line by line. Nothing
+//! leaves the PC except that summary, which only logged-in friends can load.
+//!
+//! Keys are short to keep the files small (a few MB per year).
 
 pub mod sample;
 pub mod summary;
@@ -26,9 +30,13 @@ pub static DIRECT_BYTES: AtomicU64 = AtomicU64::new(0);
 /// Full-quality video frames encoded (all streams), for "frames sent".
 pub static FRAMES: AtomicU64 = AtomicU64::new(0);
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 /// One line of a year file. Times are Unix seconds (`ts`) plus the PC's
-/// offset from UTC in minutes at that moment (`tz`), so hours and evenings
-/// come out in local time even across daylight saving changes.
+/// offset from UTC in minutes (`tz`), so hours and evenings come out in local
+/// time even across daylight saving changes. Names are account names.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "k", rename_all = "snake_case")]
 pub enum Line {
@@ -37,16 +45,16 @@ pub enum Line {
         ts: i64,
         tz: i32,
         s: u32,
-        #[serde(default)]
+        #[serde(rename = "st", default, skip_serializing_if = "Vec::is_empty")]
         streams: Vec<LineStream>,
-        /// Every open viewer page, by name (`null`: no name given).
-        #[serde(default)]
+        /// Every open viewer page, by account (`null`: a guest).
+        #[serde(rename = "o", default, skip_serializing_if = "Vec::is_empty")]
         online: Vec<Option<String>>,
         /// Bytes sent directly to viewers during the tick.
-        #[serde(default)]
+        #[serde(rename = "b", default, skip_serializing_if = "is_zero")]
         bytes: u64,
         /// Full-quality frames encoded during the tick.
-        #[serde(default)]
+        #[serde(rename = "f", default, skip_serializing_if = "is_zero")]
         frames: u64,
     },
     /// A stream appeared, ended or got a new name (seen at a tick).
@@ -54,35 +62,81 @@ pub enum Line {
         ts: i64,
         tz: i32,
         id: StreamId,
+        #[serde(rename = "l")]
         label: String,
     },
     End {
         ts: i64,
         tz: i32,
         id: StreamId,
+        #[serde(rename = "l")]
         label: String,
     },
     Rename {
         ts: i64,
         tz: i32,
         id: StreamId,
+        #[serde(rename = "l")]
         label: String,
     },
     /// only-phil ended unexpectedly (written by the watchdog).
     Exit { ts: i64, tz: i32, code: u32 },
+    /// An account earned points by watching.
+    Pts {
+        ts: i64,
+        tz: i32,
+        #[serde(rename = "u")]
+        user: String,
+        n: u64,
+    },
+    /// An account put points on a prediction (`n`: this time).
+    Bet {
+        ts: i64,
+        tz: i32,
+        #[serde(rename = "u")]
+        user: String,
+        id: u64,
+        #[serde(rename = "a")]
+        answer: usize,
+        n: u64,
+    },
+    /// A prediction ended (resolved, cancelled or refunded later): what each
+    /// bettor staked and got back. A later line for the same `id` replaces
+    /// an earlier one (a refund after the result).
+    Pred {
+        ts: i64,
+        tz: i32,
+        id: u64,
+        #[serde(rename = "q")]
+        question: String,
+        /// `resolved`, `cancelled` or `refunded`.
+        #[serde(rename = "st")]
+        state: String,
+        /// The winning answer's text, if resolved.
+        #[serde(rename = "w", default, skip_serializing_if = "Option::is_none")]
+        winner: Option<String>,
+        /// `[account, staked, got back]`.
+        #[serde(rename = "p", default)]
+        payouts: Vec<(String, u64, u64)>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LineStream {
     pub id: StreamId,
     /// The stream's name, else its app or site (never a window title).
+    #[serde(rename = "l")]
     pub label: String,
-    /// Pages watching it, by name.
-    #[serde(default)]
+    /// Pages watching it, by account.
+    #[serde(rename = "v", default, skip_serializing_if = "Vec::is_empty")]
     pub viewers: Vec<Option<String>>,
     /// How many of them through the Cloudflare relay.
-    #[serde(default)]
+    #[serde(rename = "r", default, skip_serializing_if = "is_zero_u32")]
     pub relay: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The year files' folder.
@@ -90,7 +144,7 @@ pub fn dir(settings: &SettingsStore) -> PathBuf {
     settings.data_dir().join("wrapped")
 }
 
-fn year_file(dir: &Path, year: i32) -> PathBuf {
+pub fn year_file(dir: &Path, year: i32) -> PathBuf {
     dir.join(format!("{year}.jsonl"))
 }
 
@@ -102,6 +156,14 @@ pub fn local_year(ts: i64, tz: i32) -> i32 {
 /// This year, in the PC's local time.
 pub fn current_year() -> i32 {
     local_year(
+        crate::net::date::unix_now() as i64,
+        crate::platform::utc_offset_minutes(),
+    )
+}
+
+/// Now, as a line's `(ts, tz)`.
+pub fn now() -> (i64, i32) {
+    (
         crate::net::date::unix_now() as i64,
         crate::platform::utc_offset_minutes(),
     )
@@ -122,17 +184,16 @@ pub fn years(dir: &Path) -> Vec<i32> {
     years
 }
 
-/// Reads a year file; unreadable lines are skipped.
-pub fn read_year(dir: &Path, year: i32) -> Vec<Line> {
+/// A year's lines, read one at a time (the file is never loaded whole).
+/// Unreadable lines are skipped.
+pub fn read_year(dir: &Path, year: i32) -> impl Iterator<Item = Line> {
     use std::io::BufRead as _;
-    let Ok(file) = std::fs::File::open(year_file(dir, year)) else {
-        return Vec::new();
-    };
-    std::io::BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
+    std::fs::File::open(year_file(dir, year))
+        .ok()
+        .map(std::io::BufReader::new)
+        .into_iter()
+        .flat_map(|reader| reader.lines().map_while(Result::ok))
         .filter_map(|l| serde_json::from_str(&l).ok())
-        .collect()
 }
 
 /// Deletes a year's data. Returns whether there was any.
@@ -144,7 +205,8 @@ pub fn delete_year(dir: &Path, year: i32) -> std::io::Result<bool> {
     }
 }
 
-/// Appends lines to the year files they belong to.
+/// Appends lines to the year files they belong to (each file gets one write,
+/// so lines from different writers never mix).
 fn append(dir: &Path, lines: &[Line]) -> std::io::Result<()> {
     let mut by_year: HashMap<i32, String> = HashMap::new();
     for line in lines {
@@ -164,6 +226,17 @@ fn append(dir: &Path, lines: &[Line]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Records event lines (points, bets, predictions) right away, unless the
+/// streamer turned collecting off.
+pub fn record(settings: &SettingsStore, lines: &[Line]) {
+    if lines.is_empty() || !settings.get().wrapped_collect {
+        return;
+    }
+    if let Err(e) = append(&dir(settings), lines) {
+        tracing::warn!("couldn't save the Wrapped stats: {e}");
+    }
+}
+
 impl Line {
     pub fn time(&self) -> (i64, i32) {
         match *self {
@@ -171,7 +244,10 @@ impl Line {
             | Line::Start { ts, tz, .. }
             | Line::End { ts, tz, .. }
             | Line::Rename { ts, tz, .. }
-            | Line::Exit { ts, tz, .. } => (ts, tz),
+            | Line::Exit { ts, tz, .. }
+            | Line::Pts { ts, tz, .. }
+            | Line::Bet { ts, tz, .. }
+            | Line::Pred { ts, tz, .. } => (ts, tz),
         }
     }
 }
@@ -215,8 +291,7 @@ pub fn start_collector(settings: Arc<SettingsStore>, registry: Arc<Registry>) {
             if !settings.get().wrapped_collect {
                 continue;
             }
-            let ts = crate::net::date::unix_now() as i64;
-            let tz = crate::platform::utc_offset_minutes();
+            let (ts, tz) = now();
             let mut lines = changes(&previous, &known, ts, tz);
             if !snapshot.streams.is_empty() || !snapshot.online.is_empty() {
                 lines.push(Line::Min {
@@ -302,12 +377,8 @@ pub fn log_exit(code: u32) {
     let Ok((true, data_dir)) = collect else {
         return;
     };
-    let line = Line::Exit {
-        ts: crate::net::date::unix_now() as i64,
-        tz: crate::platform::utc_offset_minutes(),
-        code,
-    };
-    let _ = append(&data_dir.join("wrapped"), &[line]);
+    let (ts, tz) = now();
+    let _ = append(&data_dir.join("wrapped"), &[Line::Exit { ts, tz, code }]);
 }
 
 #[cfg(test)]
@@ -315,7 +386,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lines_round_trip_and_tolerate_missing_fields() {
+    fn lines_are_compact_round_trip_and_tolerate_missing_fields() {
         let line = Line::Min {
             ts: 1_700_000_000,
             tz: 60,
@@ -331,10 +402,31 @@ mod tests {
             frames: 1800,
         };
         let text = serde_json::to_string(&line).unwrap();
-        assert!(text.starts_with(r#"{"k":"min""#), "{text}");
+        assert_eq!(
+            text,
+            r#"{"k":"min","ts":1700000000,"tz":60,"s":60,"st":[{"id":1,"l":"Bundesliga","v":["Max",null],"r":1}],"o":["Max",null],"b":10,"f":1800}"#
+        );
         assert_eq!(serde_json::from_str::<Line>(&text).unwrap(), line);
         let short: Line = serde_json::from_str(r#"{"k":"min","ts":1,"tz":0,"s":60}"#).unwrap();
-        assert!(matches!(short, Line::Min { bytes: 0, .. }));
+        assert_eq!(
+            serde_json::to_string(&short).unwrap(),
+            r#"{"k":"min","ts":1,"tz":0,"s":60}"#
+        );
+        let pred = Line::Pred {
+            ts: 1,
+            tz: 0,
+            id: 7,
+            question: "Who wins?".into(),
+            state: "resolved".into(),
+            winner: Some("Bayern".into()),
+            payouts: vec![("Max".into(), 100, 250)],
+        };
+        let text = serde_json::to_string(&pred).unwrap();
+        assert_eq!(
+            text,
+            r#"{"k":"pred","ts":1,"tz":0,"id":7,"q":"Who wins?","st":"resolved","w":"Bayern","p":[["Max",100,250]]}"#
+        );
+        assert_eq!(serde_json::from_str::<Line>(&text).unwrap(), pred);
     }
 
     #[test]
@@ -364,8 +456,15 @@ mod tests {
         ];
         append(&dir, &lines).unwrap();
         assert_eq!(years(&dir), vec![2026, 2025]);
-        assert_eq!(read_year(&dir, 2025), vec![lines[0].clone()]);
-        assert_eq!(read_year(&dir, 2026), vec![lines[1].clone()]);
+        assert_eq!(
+            read_year(&dir, 2025).collect::<Vec<_>>(),
+            vec![lines[0].clone()]
+        );
+        assert_eq!(
+            read_year(&dir, 2026).collect::<Vec<_>>(),
+            vec![lines[1].clone()]
+        );
+        assert_eq!(read_year(&dir, 2024).count(), 0);
         assert!(delete_year(&dir, 2025).unwrap());
         assert_eq!(years(&dir), vec![2026]);
         let _ = std::fs::remove_dir_all(&dir);

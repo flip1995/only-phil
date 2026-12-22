@@ -44,7 +44,18 @@ fn days_from_civil(date: Date) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// About 45 evenings of streaming with four named friends (CET, UTC+1).
+const QUESTIONS: [(&str, [&str; 3]); 4] = [
+    ("Who scores first?", ["Home", "Away", "Nobody"]),
+    ("Safety car before lap 20?", ["Yes", "No", "Two of them"]),
+    ("More than 3 goals?", ["Yes", "No", "Exactly 3"]),
+    ("Does the stream crash tonight?", ["Yes", "No", "Twice"]),
+];
+
+/// The friend the sample's personal cards show.
+pub const SAMPLE_YOU: &str = "Max";
+
+/// About 45 evenings of streaming with four friends with accounts, their
+/// points and a few predictions (CET, UTC+1).
 pub fn lines(year: i32) -> Vec<Line> {
     let tz = 60;
     let mut rng = Rng(u64::from(year.unsigned_abs()) * 7_919 + 17);
@@ -98,6 +109,67 @@ pub fn lines(year: i32) -> Vec<Line> {
         if rng.next() < 0.3 {
             guests.push((None, 10, minutes / 2, false));
         }
+        // 100 points per 5 minutes watched.
+        for (name, from, until, _) in &guests {
+            let Some(name) = name else { continue };
+            let mut m = from + 5;
+            while m <= *until {
+                lines.push(Line::Pts {
+                    ts: first_ts + m * 60,
+                    tz,
+                    user: name.clone(),
+                    n: 100,
+                });
+                m += 5;
+            }
+        }
+        // Now and then a prediction among the friends who came.
+        let bettors: Vec<&String> = guests.iter().filter_map(|(n, ..)| n.as_ref()).collect();
+        if bettors.len() >= 2 && rng.next() < 0.45 {
+            let (question, answers) = QUESTIONS[rng.below(QUESTIONS.len())];
+            let id = lines.len() as u64;
+            let ts = first_ts + (minutes / 2) * 60;
+            let bets: Vec<(String, usize, u64)> = bettors
+                .iter()
+                .map(|name| {
+                    let amount = [100, 200, 300, 500, 1000][rng.below(5)];
+                    ((*name).clone(), rng.below(3), amount)
+                })
+                .collect();
+            for (name, answer, amount) in &bets {
+                lines.push(Line::Bet {
+                    ts,
+                    tz,
+                    user: name.clone(),
+                    id,
+                    answer: *answer,
+                    n: *amount,
+                });
+            }
+            let winner = rng.below(3);
+            let pot: u64 = bets.iter().map(|b| b.2).sum();
+            let winning: u64 = bets.iter().filter(|b| b.1 == winner).map(|b| b.2).sum();
+            let payouts = bets
+                .iter()
+                .map(|(name, answer, amount)| {
+                    let got = match (winning, *answer == winner) {
+                        (0, _) => *amount,
+                        (_, true) => pot * amount / winning,
+                        (_, false) => 0,
+                    };
+                    (name.clone(), *amount, got)
+                })
+                .collect();
+            lines.push(Line::Pred {
+                ts: ts + 3600,
+                tz,
+                id,
+                question: question.to_owned(),
+                state: "resolved".to_owned(),
+                winner: Some(answers[winner].to_owned()),
+                payouts,
+            });
+        }
         for m in 0..minutes {
             let online: Vec<(Option<String>, bool)> = guests
                 .iter()
@@ -144,7 +216,7 @@ pub fn lines(year: i32) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wrapped::summary::summarize;
+    use crate::wrapped::summary::{summarize, summarize_for};
 
     #[test]
     fn dates_round_trip() {
@@ -165,5 +237,13 @@ mod tests {
         assert!(a.relay_evenings > 0);
         assert!(a.days.keys().all(|d| d.starts_with("2026")));
         assert_eq!(a.unexpected_exits, 1);
+        let (_, you) = summarize_for(2026, lines(2026), Some(SAMPLE_YOU));
+        let you = you.unwrap();
+        assert!(
+            you.hours > 20.0 && you.rank.is_some() && you.of == 4,
+            "{you:?}"
+        );
+        assert!(you.points > 10_000 && you.bets > 3, "{you:?}");
+        assert!(you.biggest_win.is_some() && you.boldest_bet.is_some());
     }
 }
