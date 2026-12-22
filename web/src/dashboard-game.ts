@@ -147,13 +147,15 @@ function createForm(): HTMLElement {
 }
 
 /** Refreshes both lists (unless the streamer is using a control in them). */
-export async function loadGame() {
+/** `force`: redraw even while the cursor is in a section (after an action there). */
+export async function loadGame(force = false) {
   try {
     const [{ predictions }, { users }] = await Promise.all([
       api<{ predictions: Prediction[] }>("GET", "/api/predictions"),
       api<{ users: User[] }>("GET", "/api/users"),
     ]);
-    const busy = (root: HTMLElement) => root.contains(document.activeElement);
+    // Don't redraw under the streamer's cursor (typing), unless they just acted.
+    const busy = (root: HTMLElement) => !force && root.contains(document.activeElement);
     const pKey = JSON.stringify(predictions);
     if (pKey !== shownPredictions && !busy(running) && !busy(history)) {
       shownPredictions = pKey;
@@ -178,7 +180,7 @@ async function act(path: string, body: unknown = {}, status = predictionsStatus)
   }
   shownPredictions = "";
   shownUsers = "";
-  loadGame();
+  loadGame(true);
 }
 
 function showPredictions(all: Prediction[]) {
@@ -370,7 +372,7 @@ function userRow(u: User): HTMLElement {
       usersStatus.textContent = (err as Error).message;
     }
     shownUsers = "";
-    loadGame();
+    loadGame(true);
   });
   return el(
     "tr",
