@@ -27,6 +27,11 @@ pub fn serve(path: &str) -> Response {
     }
 }
 
+/// An embedded file's contents.
+pub fn get(path: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+    Assets::get(path).map(|file| file.data)
+}
+
 /// Built assets have content hashes in their names and never change.
 fn cache_control(path: &str) -> &'static str {
     if path.starts_with("assets/") {

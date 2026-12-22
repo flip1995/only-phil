@@ -50,13 +50,54 @@ async fn via_tunnel(
     next.run(request).await
 }
 
-async fn static_file(uri: Uri) -> Response {
+async fn static_file(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     match uri.path().trim_start_matches('/') {
-        "" => assets::serve("index.html"),
+        "" | "index.html" => index_page(&state, &headers),
         // The control panel is only served on the control port.
         "control.html" => StatusCode::NOT_FOUND.into_response(),
         path => assets::serve(path),
     }
+}
+
+/// The viewer page, with the full address of the link-preview image: chat
+/// apps (Discord, WhatsApp, …) only show previews with absolute URLs.
+fn index_page(state: &AppState, headers: &HeaderMap) -> Response {
+    let Some(page) = assets::get("index.html") else {
+        return assets::serve("index.html");
+    };
+    let site = site_origin(headers, &state.settings.get().dyndns.hostname).unwrap_or_default();
+    let page = String::from_utf8_lossy(&page).replace("__SITE__", &site);
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        page,
+    )
+        .into_response()
+}
+
+/// `https://host` as the visitor opened the page. Behind the Cloudflare
+/// Tunnel the scheme comes from `X-Forwarded-Proto`; DynDNS serves HTTPS
+/// under its hostname. Only plain host characters pass, so the header can't
+/// inject anything into the page.
+fn site_origin(headers: &HeaderMap, dyndns_host: &str) -> Option<String> {
+    let host = headers.get(header::HOST)?.to_str().ok()?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
+    if host.is_empty() || !host.chars().all(plain) {
+        return None;
+    }
+    let forwarded = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok());
+    let bare = host.split(':').next().unwrap_or(host);
+    let scheme = match forwarded {
+        Some("https") => "https",
+        Some(_) => "http",
+        None if !dyndns_host.is_empty() && bare.eq_ignore_ascii_case(dyndns_host) => "https",
+        None => "http",
+    };
+    Some(format!("{scheme}://{host}"))
 }
 
 fn session_token(headers: &HeaderMap) -> Option<&str> {
@@ -317,6 +358,38 @@ fn paused_changes(before: &PausedStreams, now: &PausedStreams) -> Vec<ServerMsg>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_image_gets_the_visitors_origin() {
+        let headers = |pairs: &[(&'static str, &str)]| {
+            let mut h = HeaderMap::new();
+            for (k, v) in pairs {
+                h.insert(*k, v.parse().unwrap());
+            }
+            h
+        };
+        let tunnel = headers(&[
+            ("host", "stream.example.com"),
+            ("x-forwarded-proto", "https"),
+        ]);
+        assert_eq!(
+            site_origin(&tunnel, "").as_deref(),
+            Some("https://stream.example.com")
+        );
+        let dyndns = headers(&[("host", "Stream.example.com:443")]);
+        assert_eq!(
+            site_origin(&dyndns, "stream.example.com").as_deref(),
+            Some("https://Stream.example.com:443")
+        );
+        let local = headers(&[("host", "127.0.0.1:8080")]);
+        assert_eq!(
+            site_origin(&local, "").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        let evil = headers(&[("host", "x\"><script>")]);
+        assert_eq!(site_origin(&evil, ""), None);
+        assert_eq!(site_origin(&HeaderMap::new(), ""), None);
+    }
 
     #[test]
     fn paused_changes_are_diffs() {
