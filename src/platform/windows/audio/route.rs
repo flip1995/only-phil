@@ -6,7 +6,7 @@
 //! EarTrumpet does. This interface is undocumented; if it isn't available the
 //! stream still works, the app just keeps playing on the speakers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -392,11 +392,11 @@ pub fn restore_pending() -> bool {
         update_journal(|_| ());
         return false;
     }
-    let entries: Vec<RoutedProcess> = journal
-        .processes
-        .into_iter()
-        .filter(|e| eligible(e, me))
-        .collect();
+    // Processes a running stream routes (ours or another only-phil's): the
+    // clean-up of ended processes must not put those back on the speakers.
+    let (entries, in_use): (Vec<RoutedProcess>, Vec<RoutedProcess>) =
+        journal.processes.into_iter().partition(|e| eligible(e, me));
+    let in_use: HashSet<u32> = in_use.iter().map(|e| e.pid).collect();
     if entries.is_empty() {
         return false;
     }
@@ -423,13 +423,13 @@ pub fn restore_pending() -> bool {
         }
     }
     if !ended.is_empty() {
-        restore_ended(&policy, ended);
+        restore_ended(&policy, ended, &in_use);
     }
     waiting
 }
 
 /// See [`restore_pending`]: entries whose process has ended.
-fn restore_ended(policy: &AudioPolicy, ended: Vec<RoutedProcess>) {
+fn restore_ended(policy: &AudioPolicy, ended: Vec<RoutedProcess>, in_use: &HashSet<u32>) {
     let cable = find_vb_cable();
     // Processes that have sound now: only those accept or report a setting.
     let with_sound: Vec<(u32, String)> = super::sessions::by_device()
@@ -443,6 +443,7 @@ fn restore_ended(policy: &AudioPolicy, ended: Vec<RoutedProcess>) {
             .iter()
             .filter(|(_, path)| path.eq_ignore_ascii_case(&entry.exe))
             .map(|(pid, _)| *pid)
+            .filter(|pid| !in_use.contains(pid) && !routed_by_us(*pid))
             .collect();
         if same_program.is_empty() {
             if now.saturating_sub(entry.since) > ENDED_ENTRY_MAX_AGE.as_secs() {
@@ -475,6 +476,15 @@ fn restore_ended(policy: &AudioPolicy, ended: Vec<RoutedProcess>) {
 /// share its processes; the last one restores them.
 type ActiveRoutes = HashMap<u32, (usize, Option<String>)>;
 static ACTIVE: Mutex<Option<ActiveRoutes>> = Mutex::new(None);
+
+/// Whether a stream of this only-phil routes `pid` right now.
+fn routed_by_us(pid: u32) -> bool {
+    ACTIVE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|a| a.contains_key(&pid))
+}
 
 /// Registers a stream's use of `pid`. Returns the device to remember: the
 /// one from before the first stream, or from the journal if an earlier
@@ -559,10 +569,19 @@ impl RouteGuard {
                 // that were refused are tried again every second.
                 // pid → (executable, device it used before).
                 let mut routed: HashMap<u32, (String, Option<String>)> = HashMap::new();
-                let mut refused: std::collections::HashSet<u32> = Default::default();
+                let mut refused: HashSet<u32> = Default::default();
                 while !thread_stop.load(Ordering::Relaxed) {
                     for pid in process::process_tree(root_pid) {
                         if routed.contains_key(&pid) {
+                            // Something put it back on another device (e.g.
+                            // the volume mixer): the streamer would hear it
+                            // twice, so route it again.
+                            let on_cable = policy
+                                .get(pid)
+                                .is_some_and(|d| d.eq_ignore_ascii_case(&cable));
+                            if !on_cable && policy.set(pid, Some(&cable)).is_ok() {
+                                tracing::info!(pid, "sound routed to VB-CABLE again");
+                            }
                             continue;
                         }
                         let Some(exe) = process::process_path(pid) else {
