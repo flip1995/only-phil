@@ -23,7 +23,11 @@ type ServerMsg =
   | { type: "offer"; sdp: string; tracks?: TrackMapping[] }
   | { type: "closed"; reason: string }
   | { type: "error"; code: string; message: string }
-  | { type: "stream_state"; stream: number; paused: string | null };
+  | { type: "stream_state"; stream: number; paused: string | null }
+  | { type: "keepalive" };
+
+/** Set (for this tab) once the direct connection failed. */
+const DIRECT_FAILED_KEY = "only-phil.directFailed";
 
 /** What viewers see while a stream can't show new pictures. */
 const PAUSE_TEXT: Record<string, string> = {
@@ -283,7 +287,9 @@ class Viewer {
 
   connect() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${proto}://${location.host}/api/ws`);
+    // After a failed direct connection, reconnects go to the relay right away.
+    const relay = sessionStorage.getItem(DIRECT_FAILED_KEY) === "1" ? "?relay=1" : "";
+    const ws = new WebSocket(`${proto}://${location.host}/api/ws${relay}`);
     this.ws = ws;
 
     ws.onmessage = (event) => {
@@ -388,6 +394,7 @@ class Viewer {
     this.directFailedSent = true;
     this.stats?.log("Direct connection failed; asking for the Cloudflare relay");
     this.send({ type: "direct_failed" });
+    sessionStorage.setItem(DIRECT_FAILED_KEY, "1");
   }
 
   showError(message: string) {

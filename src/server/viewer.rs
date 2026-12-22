@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use axum::Extension;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -178,16 +178,29 @@ async fn login(
     ([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response()
 }
 
+#[derive(Deserialize)]
+struct WsParams {
+    /// `relay=1`: this page's direct connection failed before; use the
+    /// relay right away instead of trying direct for 10 s again.
+    #[serde(default)]
+    relay: Option<u8>,
+}
+
 async fn ws(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(params): Query<WsParams>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     if !is_logged_in(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    upgrade.on_upgrade(move |socket| handle_socket(state, socket))
+    let prefer_relay = params.relay == Some(1);
+    upgrade.on_upgrade(move |socket| handle_socket(state, socket, prefer_relay))
 }
+
+/// How often the server sends [`ServerMsg::Keepalive`].
+const KEEPALIVE_EVERY: Duration = Duration::from_secs(25);
 
 /// Where a viewer's media comes from.
 enum Media {
@@ -199,7 +212,7 @@ enum Media {
 
 const IPV4_UNSUPPORTED: &str = "Your connection can't reach Phil's PC directly (an IPv4-only network, or Phil's router blocks it). Ask Phil to enable the relay.";
 
-async fn handle_socket(state: AppState, socket: WebSocket) {
+async fn handle_socket(state: AppState, socket: WebSocket, prefer_relay: bool) {
     let (mut sender, mut receiver) = socket.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let state_task = tokio::spawn(forward_paused(
@@ -208,7 +221,16 @@ async fn handle_socket(state: AppState, socket: WebSocket) {
     ));
 
     let send_task = tokio::spawn(async move {
-        while let Some(msg) = out_rx.recv().await {
+        let mut keepalive = tokio::time::interval(KEEPALIVE_EVERY);
+        keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            let msg = tokio::select! {
+                msg = out_rx.recv() => match msg {
+                    Some(msg) => msg,
+                    None => break,
+                },
+                _ = keepalive.tick() => ServerMsg::Keepalive,
+            };
             let Ok(text) = serde_json::to_string(&msg) else {
                 continue;
             };
@@ -222,15 +244,31 @@ async fn handle_socket(state: AppState, socket: WebSocket) {
         code: code.into(),
         message,
     };
-    let mut media = match state.settings.get().transport {
-        Transport::Direct => {
+    let settings = state.settings.get();
+    let relay_first = prefer_relay && settings.relay_ipv4;
+    let relayed = match (settings.transport, relay_first) {
+        (Transport::Direct, true) => match state.relay.connect(out_tx.clone()).await {
+            Ok(handle) => {
+                tracing::info!("viewer's direct connection failed before; using the relay");
+                Some(handle)
+            }
+            Err(e) => {
+                tracing::info!("relay unavailable, trying direct: {e}");
+                None
+            }
+        },
+        _ => None,
+    };
+    let mut media = match (settings.transport, relayed) {
+        (_, Some(handle)) => Media::Relay(handle),
+        (Transport::Direct, None) => {
             let _ = out_tx.send(ServerMsg::Transport {
                 kind: TransportKind::Direct,
                 ice_servers: Vec::new(),
             });
             Media::Direct(state.transport.connect(out_tx.clone()))
         }
-        Transport::Cloudflare => match state.relay.connect(out_tx.clone()).await {
+        (Transport::Cloudflare, None) => match state.relay.connect(out_tx.clone()).await {
             Ok(handle) => Media::Relay(handle),
             Err(message) => {
                 let _ = out_tx.send(ServerMsg::Streams {

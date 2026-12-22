@@ -14,6 +14,10 @@ pub use direct::DirectTransport;
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
+    /// Sent every few seconds so the WebSocket never looks idle: Cloudflare
+    /// closes WebSockets without traffic after 100 s, which made viewers
+    /// rebuild their whole media connection every ~2 minutes.
+    Keepalive,
     /// The live streams. Sent on connect and whenever the list changes.
     Streams { streams: Vec<StreamInfo> },
     /// Which media path this viewer uses. The browser (re)creates its
