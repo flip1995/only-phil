@@ -141,7 +141,7 @@ impl RelayViewer {
                 self.layers.insert(stream, layer);
             }
             ClientMsg::Answer { .. } => tracing::debug!("relay: unexpected answer"),
-            ClientMsg::DirectFailed | ClientMsg::Name { .. } => {}
+            ClientMsg::DirectFailed | ClientMsg::Visibility { .. } => {}
         }
     }
 

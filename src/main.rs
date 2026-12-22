@@ -12,6 +12,7 @@ pub const BUILD: &str = match option_env!("GITHUB_SHA") {
 
 mod auth;
 mod config;
+mod game;
 mod media;
 mod net;
 mod platform;
@@ -120,9 +121,11 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
     let tunnel = net::tunnel::Tunnel::start(settings.clone(), http.clone());
     let dyndns = net::dyndns::DynDns::start(settings.clone(), http.clone());
 
+    let game = game::Game::load(settings.data_dir(), Some(settings.clone()));
     let state = AppState {
         settings: settings.clone(),
         sessions: Arc::new(Sessions::default()),
+        game: game.clone(),
         registry: registry.clone(),
         transport,
         relay,
@@ -131,6 +134,7 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
     };
 
     wrapped::start_collector(settings.clone(), registry.clone());
+    start_points(game.clone(), registry.clone());
 
     if current.web_access == WebAccess::DynDns {
         start_https(&state, &settings);
@@ -322,4 +326,23 @@ fn install_crash_handler() {
         }
         default_hook(info);
     }));
+}
+
+/// Points for watching: every few seconds, the accounts with a stream open
+/// on a visible page get the time added (see [`game::Game::award`]).
+fn start_points(game: Arc<game::Game>, registry: Arc<Registry>) {
+    tokio::spawn(async move {
+        let step = (game::award_interval_secs() / 10).clamp(1, 10);
+        let period = std::time::Duration::from_secs(step);
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let watching = registry.watching_accounts();
+            if !watching.is_empty() {
+                let game = game.clone();
+                let _ = tokio::task::spawn_blocking(move || game.award(&watching, step)).await;
+            }
+        }
+    });
 }

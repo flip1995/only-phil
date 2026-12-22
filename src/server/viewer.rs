@@ -4,6 +4,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use axum::Extension;
+use axum::extract::Path;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
@@ -19,6 +20,7 @@ use super::AppState;
 use super::assets;
 use crate::auth::{self, SESSION_COOKIE};
 use crate::config::Transport;
+use crate::game::{ACCOUNT_COOKIE, Actor, LOGIN_IDLE_SECS};
 use crate::media::PausedStreams;
 use crate::transport::cloudflare::RelayHandle;
 use crate::transport::direct::ViewerId;
@@ -30,6 +32,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/session", get(session))
         .route("/api/ws", get(ws))
         .route("/api/wrapped", get(wrapped))
+        .route("/api/account", get(account))
+        .route("/api/account/create", post(create_account))
+        .route("/api/account/login", post(account_login))
+        .route("/api/account/logout", post(account_logout))
+        .route("/api/account/opt-out", post(set_opt_out))
+        .route("/api/predictions", post(buy_prediction))
+        .route("/api/predictions/{id}/bet", post(bet))
+        .route("/api/predictions/{id}/lock", post(lock_prediction))
+        .route("/api/predictions/{id}/resolve", post(resolve_prediction))
         .fallback(static_file)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -118,44 +129,27 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> Json<serd
     }))
 }
 
-/// A friend's optional name, set by the page in a cookie (`op_name`).
-pub const NAME_COOKIE: &str = "op_name";
-/// The longest friend name kept, in characters.
-const MAX_FRIEND_NAME: usize = 24;
-
-/// A friend name as typed: no control characters, single spaces, short.
-pub fn clean_name(raw: &str) -> Option<String> {
-    let text: String = raw.chars().filter(|c| !c.is_control()).collect();
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let name: String = words.join(" ").chars().take(MAX_FRIEND_NAME).collect();
-    let name = name.trim_end();
-    (!name.is_empty()).then(|| name.to_owned())
-}
-
-/// The name from the cookie (the page stores it URL-encoded).
-fn cookie_name(headers: &HeaderMap) -> Option<String> {
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
-    clean_name(&percent_decode(auth::cookie_value(cookie, NAME_COOKIE)?))
+    auth::cookie_value(cookie, name)
 }
 
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16);
-        match (bytes[i], bytes.get(i + 1), bytes.get(i + 2)) {
-            (b'%', Some(&h), Some(&l)) if hex(h).is_some() && hex(l).is_some() => {
-                out.push((hex(h).unwrap() * 16 + hex(l).unwrap()) as u8);
-                i += 3;
-            }
-            (b, _, _) => {
-                out.push(b);
-                i += 1;
-            }
-        }
+/// The friend's account, from the account login cookie.
+fn account_of(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    state.game.user_of_token(cookie(headers, ACCOUNT_COOKIE)?)
+}
+
+/// Viewer login plus an account: what the account endpoints need.
+fn require_account(state: &AppState, headers: &HeaderMap) -> Result<String, Response> {
+    if !is_logged_in(state, headers) {
+        return Err(StatusCode::UNAUTHORIZED.into_response());
     }
-    String::from_utf8_lossy(&out).into_owned()
+    account_of(state, headers)
+        .ok_or_else(|| fail(StatusCode::UNAUTHORIZED, "Log in to your account first."))
+}
+
+fn fail(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -174,8 +168,11 @@ async fn wrapped(
     if !is_logged_in(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    use crate::wrapped::summary::summarize_for;
     let dir = crate::wrapped::dir(&state.settings);
     let button = state.settings.get().wrapped_button;
+    // Only the asking friend's own numbers.
+    let me = account_of(&state, &headers);
     let sample = query.sample.is_some_and(|s| s != "0");
     let result = tokio::task::spawn_blocking(move || {
         let mut years = crate::wrapped::years(&dir);
@@ -184,15 +181,14 @@ async fn wrapped(
             years.insert(0, current);
         }
         let year = query.year.unwrap_or(current);
-        let summary = if sample {
-            crate::wrapped::summary::Summary {
-                sample: true,
-                ..crate::wrapped::summary::summarize(year, crate::wrapped::sample::lines(year))
-            }
+        let (mut summary, you) = if sample {
+            let me = crate::wrapped::sample::SAMPLE_YOU;
+            summarize_for(year, crate::wrapped::sample::lines(year), Some(me))
         } else {
-            crate::wrapped::summary::summarize(year, crate::wrapped::read_year(&dir, year))
+            summarize_for(year, crate::wrapped::read_year(&dir, year), me.as_deref())
         };
-        json!({ "summary": summary, "years": years, "button": button })
+        summary.sample = sample;
+        json!({ "summary": summary, "you": you, "years": years, "button": button })
     })
     .await;
     match result {
@@ -284,8 +280,12 @@ async fn ws(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let prefer_relay = params.relay == Some(1);
-    let name = cookie_name(&headers);
-    upgrade.on_upgrade(move |socket| handle_socket(state, socket, prefer_relay, name))
+    let viewer = session_token(&headers).unwrap_or_default().to_owned();
+    // The account cookie may be older than this viewer login.
+    if let Some(user) = account_of(&state, &headers) {
+        state.game.link_viewer(&viewer, Some(user));
+    }
+    upgrade.on_upgrade(move |socket| handle_socket(state, socket, prefer_relay, viewer))
 }
 
 /// How often the server sends [`ServerMsg::Keepalive`].
@@ -301,12 +301,7 @@ enum Media {
 
 const IPV4_UNSUPPORTED: &str = "Your connection can't reach Phil's PC directly (an IPv4-only network, or Phil's router blocks it). Ask Phil to enable the relay.";
 
-async fn handle_socket(
-    state: AppState,
-    socket: WebSocket,
-    prefer_relay: bool,
-    name: Option<String>,
-) {
+async fn handle_socket(state: AppState, socket: WebSocket, prefer_relay: bool, viewer: String) {
     let (mut sender, mut receiver) = socket.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let state_task = tokio::spawn(forward_paused(
@@ -375,8 +370,14 @@ async fn handle_socket(
     };
 
     // Counted as online until this function returns (any way it ends).
-    let seat = state.registry.join_audience(name);
+    let mut account = state.game.viewer_account(&viewer);
+    let seat = state.registry.join_audience(account.clone());
     seat.set_relay(matches!(media, Media::Relay(_)));
+    let mut sent = GameSent::default();
+    sent.update(&state, account.as_deref(), &out_tx);
+    let mut game_changed = state.game.subscribe();
+    game_changed.mark_unchanged();
+    let mut notices = state.game.notices();
     let mut logged_out = state.sessions.logged_out();
     logged_out.mark_unchanged();
     loop {
@@ -385,6 +386,25 @@ async fn handle_socket(
                 Some(Ok(message)) => message,
                 _ => break,
             },
+            Ok(()) = game_changed.changed() => {
+                // Points, predictions, or a log in/out in another tab.
+                let now = state.game.viewer_account(&viewer);
+                if now != account {
+                    seat.set_name(now.clone());
+                    account = now;
+                }
+                sent.update(&state, account.as_deref(), &out_tx);
+                continue;
+            }
+            notice = notices.recv() => {
+                if let (Ok(notice), Some(me)) = (notice, account.as_deref()) {
+                    let for_me = notice.user.as_deref().is_none_or(|u| u.eq_ignore_ascii_case(me));
+                    if for_me && state.game.takes_part(me) {
+                        let _ = out_tx.send(ServerMsg::Notice { text: notice.text });
+                    }
+                }
+                continue;
+            }
             changed = logged_out.changed() => {
                 if changed.is_ok() {
                     // The password changed: this viewer has to log in again.
@@ -408,8 +428,8 @@ async fn handle_socket(
             Message::Close(_) => break,
             _ => continue,
         };
-        if let ClientMsg::Name { name } = &msg {
-            seat.set_name(name.as_deref().and_then(clean_name));
+        if let ClientMsg::Visibility { visible } = &msg {
+            seat.set_visible(*visible);
             continue;
         }
         if let (false, ClientMsg::Subscribe { streams }) = (matches!(media, Media::None), &msg) {
@@ -454,6 +474,252 @@ async fn handle_socket(
     state_task.abort();
 }
 
+/// What a page was last sent about its account and the predictions, so it
+/// only gets messages when something changed.
+#[derive(Default)]
+struct GameSent {
+    account: Option<String>,
+    predictions: Option<String>,
+}
+
+impl GameSent {
+    fn update(
+        &mut self,
+        state: &AppState,
+        user: Option<&str>,
+        out: &mpsc::UnboundedSender<ServerMsg>,
+    ) {
+        let account = user.and_then(|u| state.game.view(u));
+        let text = serde_json::to_string(&account).unwrap_or_default();
+        if self.account.as_ref() != Some(&text) {
+            self.account = Some(text);
+            let _ = out.send(ServerMsg::Account { account });
+        }
+        let predictions = user.map(|u| state.game.views_for(u)).unwrap_or_default();
+        let text = serde_json::to_string(&predictions).unwrap_or_default();
+        if self.predictions.as_ref() != Some(&text) {
+            self.predictions = Some(text);
+            let _ = out.send(ServerMsg::Predictions { predictions });
+        }
+    }
+}
+
+// ---------- Accounts ----------
+
+#[derive(Deserialize)]
+struct Credentials {
+    username: String,
+    password: String,
+}
+
+/// The logged-in account (`null`: none).
+async fn account(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_logged_in(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let account = account_of(&state, &headers).and_then(|u| state.game.view(&u));
+    Json(json!({ "account": account })).into_response()
+}
+
+/// Sets the account cookie and ties open pages of this browser to the account.
+fn logged_in_to(
+    state: &AppState,
+    headers: &HeaderMap,
+    token: String,
+    user: Option<String>,
+) -> Response {
+    if let (Some(viewer), Some(user)) = (session_token(headers), user.clone()) {
+        state.game.link_viewer(viewer, Some(user));
+    }
+    let cookie = format!(
+        "{ACCOUNT_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={LOGIN_IDLE_SECS}"
+    );
+    let account = user.and_then(|u| state.game.view(&u));
+    (
+        [(header::SET_COOKIE, cookie)],
+        Json(json!({ "account": account })),
+    )
+        .into_response()
+}
+
+async fn create_account(
+    State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(req): Json<Credentials>,
+) -> Response {
+    if !is_logged_in(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let client = client_ip(peer.map(|Extension(ConnectInfo(addr))| addr), &headers);
+    if let Err(wait) = state.sessions.limiter.check(client, Instant::now()) {
+        return too_many(wait);
+    }
+    let game = state.game.clone();
+    let result =
+        tokio::task::spawn_blocking(move || game.create_account(&req.username, &req.password))
+            .await;
+    match result {
+        Ok(Ok(token)) => {
+            let user = state.game.user_of_token(&token);
+            logged_in_to(&state, &headers, token, user)
+        }
+        Ok(Err(message)) => fail(StatusCode::BAD_REQUEST, &message),
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+fn too_many(wait: Duration) -> Response {
+    fail(
+        StatusCode::TOO_MANY_REQUESTS,
+        &format!(
+            "Too many attempts. Try again in {} s.",
+            wait.as_secs().max(1)
+        ),
+    )
+}
+
+async fn account_login(
+    State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(req): Json<Credentials>,
+) -> Response {
+    if !is_logged_in(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let client = client_ip(peer.map(|Extension(ConnectInfo(addr))| addr), &headers);
+    if let Err(wait) = state.sessions.limiter.check(client, Instant::now()) {
+        return too_many(wait);
+    }
+    let game = state.game.clone();
+    let token = tokio::task::spawn_blocking(move || game.login(&req.username, &req.password))
+        .await
+        .ok()
+        .flatten();
+    let Some(token) = token else {
+        state.sessions.limiter.failed(client, Instant::now());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        return fail(StatusCode::UNAUTHORIZED, "Wrong name or password.");
+    };
+    state.sessions.limiter.succeeded(client);
+    let user = state.game.user_of_token(&token);
+    logged_in_to(&state, &headers, token, user)
+}
+
+async fn account_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(token) = cookie(&headers, ACCOUNT_COOKIE) {
+        state.game.logout(token);
+    }
+    if let Some(viewer) = session_token(&headers) {
+        state.game.link_viewer(viewer, None);
+    }
+    let cookie = format!("{ACCOUNT_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+    ([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct OptOut {
+    opted_out: bool,
+}
+
+async fn set_opt_out(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<OptOut>,
+) -> Response {
+    let user = match require_account(&state, &headers) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    respond(state.game.set_opt_out(&user, req.opted_out))
+}
+
+fn respond<T: serde::Serialize>(result: Result<T, String>) -> Response {
+    match result {
+        Ok(value) => Json(json!({ "ok": true, "result": value })).into_response(),
+        Err(message) => fail(StatusCode::BAD_REQUEST, &message),
+    }
+}
+
+// ---------- Predictions ----------
+
+#[derive(Deserialize)]
+struct BuyPrediction {
+    question: String,
+    answers: Vec<String>,
+    /// The buyer's own answer (index), where the price goes as their stake.
+    answer: usize,
+}
+
+/// A friend buys a question for [`crate::game::BUY_COST`] points.
+async fn buy_prediction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<BuyPrediction>,
+) -> Response {
+    let user = match require_account(&state, &headers) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    respond(state.game.create(
+        &Actor::User(user),
+        &req.question,
+        &req.answers,
+        Some(req.answer),
+    ))
+}
+
+#[derive(Deserialize)]
+struct PlaceBet {
+    answer: usize,
+    amount: u64,
+}
+
+async fn bet(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Json(req): Json<PlaceBet>,
+) -> Response {
+    let user = match require_account(&state, &headers) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    respond(state.game.bet(&user, id, req.answer, req.amount))
+}
+
+/// The buyer ends betting on their question (Phil does it in the control panel).
+async fn lock_prediction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+) -> Response {
+    let user = match require_account(&state, &headers) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    respond(state.game.lock(&Actor::User(user), id))
+}
+
+#[derive(Deserialize)]
+struct Resolve {
+    winner: usize,
+}
+
+async fn resolve_prediction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+    Json(req): Json<Resolve>,
+) -> Response {
+    let user = match require_account(&state, &headers) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    respond(state.game.resolve(&Actor::User(user), id, req.winner))
+}
+
 /// Tells the viewer which streams are paused (e.g. a minimized window), so the
 /// page can explain the frozen picture.
 async fn forward_paused(
@@ -496,23 +762,6 @@ fn paused_changes(before: &PausedStreams, now: &PausedStreams) -> Vec<ServerMsg>
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn friend_names_are_cleaned() {
-        assert_eq!(clean_name("  Max  "), Some("Max".into()));
-        assert_eq!(clean_name("Anna\n\tMaria"), Some("AnnaMaria".into()));
-        assert_eq!(clean_name("Jo   Lea"), Some("Jo Lea".into()));
-        assert_eq!(clean_name(" \u{7} "), None);
-        assert_eq!(clean_name(&"x".repeat(40)).unwrap().chars().count(), 24);
-        assert_eq!(percent_decode("J%C3%BCrgen%20M"), "Jürgen M");
-        assert_eq!(percent_decode("100%"), "100%");
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::COOKIE,
-            "op_session=x; op_name=L%C3%A9a".parse().unwrap(),
-        );
-        assert_eq!(cookie_name(&headers), Some("Léa".into()));
-    }
 
     #[test]
     fn preview_image_gets_the_visitors_origin() {

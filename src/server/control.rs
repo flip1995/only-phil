@@ -30,6 +30,15 @@ pub fn router(state: AppState, port: u16) -> Router {
         .route("/api/streams/{id}/name", post(rename_stream))
         .route("/api/wrapped", get(wrapped_years))
         .route("/api/wrapped/{year}", delete(delete_wrapped_year))
+        .route("/api/users", get(users))
+        .route("/api/users/{name}", delete(delete_user))
+        .route("/api/users/{name}/blocked", post(set_user_blocked))
+        .route("/api/users/{name}/password", post(set_user_password))
+        .route("/api/predictions", get(predictions).post(create_prediction))
+        .route("/api/predictions/{id}/lock", post(lock_prediction))
+        .route("/api/predictions/{id}/resolve", post(resolve_prediction))
+        .route("/api/predictions/{id}/cancel", post(cancel_prediction))
+        .route("/api/predictions/{id}/refund", post(refund_prediction))
         .route("/api/audio-sessions", get(audio_sessions))
         .route("/api/password", post(set_password))
         .route("/api/settings", get(settings).post(update_settings))
@@ -158,7 +167,8 @@ async fn wrapped_years(State(state): State<AppState>) -> Json<serde_json::Value>
     let years: Vec<_> = crate::wrapped::years(&dir)
         .into_iter()
         .map(|year| {
-            let bytes = std::fs::metadata(dir.join(format!("{year}.jsonl"))).map_or(0, |m| m.len());
+            let bytes =
+                std::fs::metadata(crate::wrapped::year_file(&dir, year)).map_or(0, |m| m.len());
             json!({ "year": year, "bytes": bytes })
         })
         .collect();
@@ -174,6 +184,107 @@ async fn delete_wrapped_year(State(state): State<AppState>, Path(year): Path<i32
             &format!("Couldn't delete it: {e}"),
         ),
     }
+}
+
+// ---------- Accounts and predictions ----------
+
+fn respond(result: Result<(), String>) -> Response {
+    match result {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(message) => error(StatusCode::BAD_REQUEST, &message),
+    }
+}
+
+/// Friends with accounts: points, blocked, online now.
+async fn users(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let online = state.registry.online().into_iter().flatten().collect();
+    Json(json!({ "users": state.game.users(&online) }))
+}
+
+#[derive(Deserialize)]
+struct SetBlocked {
+    blocked: bool,
+}
+
+/// Takes away (or gives back) buying questions.
+async fn set_user_blocked(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(req): Json<SetBlocked>,
+) -> Response {
+    respond(state.game.set_blocked(&name, req.blocked))
+}
+
+async fn set_user_password(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(req): Json<SetPassword>,
+) -> Response {
+    let game = state.game.clone();
+    let result = tokio::task::spawn_blocking(move || game.set_password(&name, &req.password)).await;
+    respond(result.unwrap_or_else(|e| Err(e.to_string())))
+}
+
+async fn delete_user(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    respond(state.game.delete(&name))
+}
+
+/// Every prediction, newest first (running ones included).
+async fn predictions(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(json!({
+        "predictions": state.game.history(),
+        "max_running": crate::game::MAX_UNRESOLVED,
+    }))
+}
+
+#[derive(Deserialize)]
+struct NewPrediction {
+    question: String,
+    answers: Vec<String>,
+}
+
+async fn create_prediction(
+    State(state): State<AppState>,
+    Json(req): Json<NewPrediction>,
+) -> Response {
+    match state
+        .game
+        .create(&crate::game::Actor::Phil, &req.question, &req.answers, None)
+    {
+        Ok(id) => Json(json!({ "id": id })).into_response(),
+        Err(message) => error(StatusCode::BAD_REQUEST, &message),
+    }
+}
+
+async fn lock_prediction(State(state): State<AppState>, Path(id): Path<u64>) -> Response {
+    respond(state.game.lock(&crate::game::Actor::Phil, id))
+}
+
+#[derive(Deserialize)]
+struct ResolvePrediction {
+    winner: usize,
+}
+
+async fn resolve_prediction(
+    State(state): State<AppState>,
+    Path(id): Path<u64>,
+    Json(req): Json<ResolvePrediction>,
+) -> Response {
+    respond(
+        state
+            .game
+            .resolve(&crate::game::Actor::Phil, id, req.winner),
+    )
+}
+
+async fn cancel_prediction(State(state): State<AppState>, Path(id): Path<u64>) -> Response {
+    respond(state.game.cancel(id))
+}
+
+/// Undoes a resolved prediction (e.g. a friend resolved their own question
+/// unfairly).
+async fn refund_prediction(State(state): State<AppState>, Path(id): Path<u64>) -> Response {
+    respond(state.game.refund(id))
 }
 
 #[derive(Deserialize)]

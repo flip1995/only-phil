@@ -44,6 +44,17 @@ pub enum ServerMsg {
     },
     /// Media can't be delivered; `message` is shown to the viewer.
     Error { code: String, message: String },
+    /// The friend's account (`null`: not logged in to one). Sent on connect
+    /// and whenever it changes (points, settings, log in/out).
+    Account {
+        account: Option<crate::game::AccountView>,
+    },
+    /// The running predictions (empty for guests and friends who opted out).
+    Predictions {
+        predictions: Vec<crate::game::PredictionView>,
+    },
+    /// A short message for the friend, e.g. a prediction's result.
+    Notice { text: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -73,7 +84,7 @@ pub enum ClientMsg {
     Quality { stream: StreamId, layer: Layer },
     /// The direct connection didn't come up (e.g. the viewer has IPv4 only).
     DirectFailed,
-    /// The friend changed their name (handled by the viewer server, not the
-    /// transports).
-    Name { name: Option<String> },
+    /// Whether the page is visible (sent on connect and on change; only
+    /// visible pages earn points). Handled by the viewer server.
+    Visibility { visible: bool },
 }
