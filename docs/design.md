@@ -112,7 +112,7 @@ made-up data (with "Max" as `you`).
 After the viewer-password login a friend can create an account (name, password
 of at least 4 characters). `<data dir>/accounts.json` holds names, Argon2
 hashes, points, the blocked and opted-out flags and the login tokens (cookie
-`op_account`, 30 days); `predictions.json` holds every prediction with all
+`op_account`, 400 days, renewed on every visit); `predictions.json` holds every prediction with all
 bets and payouts. Both are rewritten after each change (temp file + rename).
 Account logins share the viewer login's guessing limit.
 

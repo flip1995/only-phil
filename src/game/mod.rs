@@ -36,8 +36,10 @@ pub const AWARD: u64 = 100;
 pub const MAX_UNRESOLVED: usize = 3;
 /// The account login cookie on the viewer port.
 pub const ACCOUNT_COOKIE: &str = "op_account";
-/// Account logins unused this long expire.
-pub const LOGIN_IDLE_SECS: u64 = 30 * 24 * 3600;
+/// Account logins unused this long expire: 400 days, the longest a browser
+/// keeps a cookie. Every visit renews the login and its cookie, so friends
+/// who watch now and then never have to log in again.
+pub const LOGIN_IDLE_SECS: u64 = 400 * 24 * 3600;
 
 /// Seconds of watching per award: 5 minutes. `ONLY_PHIL_POINTS_INTERVAL_SECS`
 /// shortens it for development only.
@@ -342,9 +344,13 @@ impl Game {
             .logins
             .iter_mut()
             .find(|l| l.token == token && l.last_used >= cutoff)?;
-        // Saved with the next change; a lost refresh only shortens the login.
+        // Saved at most once a day (a lost refresh only shortens the login).
+        let stale = now().saturating_sub(login.last_used) > 24 * 3600;
         login.last_used = now();
         let username = login.username.clone();
+        if stale {
+            self.save_accounts(&state);
+        }
         state.accounts.find(&username).map(|a| a.username.clone())
     }
 

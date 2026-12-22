@@ -122,11 +122,23 @@ fn is_logged_in(state: &AppState, headers: &HeaderMap) -> bool {
     session_token(headers).is_some_and(|t| state.sessions.validate(t))
 }
 
-async fn session(State(state): State<AppState>, headers: HeaderMap) -> Json<serde_json::Value> {
-    Json(json!({
+async fn session(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let body = Json(json!({
         "authenticated": is_logged_in(&state, &headers),
         "wrapped_button": state.settings.get().wrapped_button,
-    }))
+    }));
+    // Every page load renews a valid account login in the browser, too.
+    match cookie(&headers, ACCOUNT_COOKIE).filter(|t| state.game.user_of_token(t).is_some()) {
+        Some(token) => ([(header::SET_COOKIE, account_cookie(token))], body).into_response(),
+        None => body.into_response(),
+    }
+}
+
+/// The account login cookie, valid for [`LOGIN_IDLE_SECS`].
+fn account_cookie(token: &str) -> String {
+    format!(
+        "{ACCOUNT_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={LOGIN_IDLE_SECS}"
+    )
 }
 
 fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -531,9 +543,7 @@ fn logged_in_to(
     if let (Some(viewer), Some(user)) = (session_token(headers), user.clone()) {
         state.game.link_viewer(viewer, Some(user));
     }
-    let cookie = format!(
-        "{ACCOUNT_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={LOGIN_IDLE_SECS}"
-    );
+    let cookie = account_cookie(&token);
     let account = user.and_then(|u| state.game.view(&u));
     (
         [(header::SET_COOKIE, cookie)],

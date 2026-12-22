@@ -29,7 +29,7 @@ pub struct Account {
 pub struct Login {
     pub token: String,
     pub username: String,
-    /// Unix seconds; logins unused for 30 days expire.
+    /// Unix seconds; logins unused for 400 days expire.
     pub last_used: u64,
 }
 
