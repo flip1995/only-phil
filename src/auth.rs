@@ -2,18 +2,21 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+use serde::{Deserialize, Serialize};
 
 /// Name of the session cookie on the viewer port.
 pub const SESSION_COOKIE: &str = "op_session";
 
-/// How long a login stays valid without being used.
-const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long a login stays valid without being used: 400 days, the longest a
+/// browser keeps a cookie. Every visit renews it.
+pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(400 * 24 * 60 * 60);
 
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
     let hash = Argon2::default()
@@ -34,10 +37,13 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 /// The shortest password the control panel accepts for new passwords.
 pub const MIN_PASSWORD_CHARS: usize = 4;
 
-/// In-memory login sessions. They are lost on restart, which just means
-/// friends log in again.
+/// Viewer logins. Kept in `viewer-logins.json` (when given a path), so
+/// friends stay logged in across restarts; a new viewer password logs
+/// everybody out and empties the file.
 pub struct Sessions {
-    tokens: Mutex<HashMap<String, Instant>>,
+    /// Token → Unix seconds of its last use.
+    tokens: Mutex<HashMap<String, u64>>,
+    path: Option<PathBuf>,
     /// Bumped when everybody is logged out; open viewer connections watch it.
     generation: tokio::sync::watch::Sender<u64>,
     pub limiter: LoginLimiter,
@@ -47,33 +53,86 @@ impl Default for Sessions {
     fn default() -> Self {
         Self {
             tokens: Mutex::default(),
+            path: None,
             generation: tokio::sync::watch::Sender::new(0),
             limiter: LoginLimiter::default(),
         }
     }
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct SavedSessions {
+    tokens: HashMap<String, u64>,
+}
+
 impl Sessions {
+    /// Sessions saved in `path` (missing or broken: none).
+    pub fn load(path: PathBuf) -> Self {
+        let saved: SavedSessions = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        let mut tokens = saved.tokens;
+        let cutoff = now().saturating_sub(SESSION_IDLE_TIMEOUT.as_secs());
+        tokens.retain(|_, last| *last >= cutoff);
+        Self {
+            tokens: Mutex::new(tokens),
+            path: Some(path),
+            ..Self::default()
+        }
+    }
+
+    fn save(&self, tokens: &HashMap<String, u64>) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let saved = SavedSessions {
+            tokens: tokens.clone(),
+        };
+        let written = (|| {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(
+                &tmp,
+                serde_json::to_string(&saved).map_err(std::io::Error::other)?,
+            )?;
+            std::fs::rename(&tmp, path)
+        })();
+        if let Err(e) = written {
+            tracing::warn!("couldn't save the viewer logins: {e}");
+        }
+    }
+
     /// Creates a new session and returns its token.
     pub fn create(&self) -> String {
         let token = random_token();
         let mut tokens = self.tokens.lock().unwrap();
-        let now = Instant::now();
-        tokens.retain(|_, last| now.duration_since(*last) < SESSION_IDLE_TIMEOUT);
+        let now = now();
+        let cutoff = now.saturating_sub(SESSION_IDLE_TIMEOUT.as_secs());
+        tokens.retain(|_, last| *last >= cutoff);
         tokens.insert(token.clone(), now);
+        self.save(&tokens);
         token
     }
 
-    /// Checks a token and refreshes its idle timer.
+    /// Checks a token and renews it (saved at most once a day).
     pub fn validate(&self, token: &str) -> bool {
         let mut tokens = self.tokens.lock().unwrap();
+        let now = now();
         match tokens.get_mut(token) {
-            Some(last) if last.elapsed() < SESSION_IDLE_TIMEOUT => {
-                *last = Instant::now();
+            Some(last) if now.saturating_sub(*last) < SESSION_IDLE_TIMEOUT.as_secs() => {
+                let stale = now.saturating_sub(*last) > 24 * 3600;
+                *last = now;
+                if stale {
+                    self.save(&tokens);
+                }
                 true
             }
             Some(_) => {
                 tokens.remove(token);
+                self.save(&tokens);
                 false
             }
             None => false,
@@ -83,7 +142,10 @@ impl Sessions {
     /// Logs everybody out, e.g. after the password changed. Open viewer
     /// connections are closed too (they watch [`Self::logged_out`]).
     pub fn clear(&self) {
-        self.tokens.lock().unwrap().clear();
+        let mut tokens = self.tokens.lock().unwrap();
+        tokens.clear();
+        self.save(&tokens);
+        drop(tokens);
         self.generation.send_modify(|g| *g += 1);
     }
 
@@ -91,6 +153,10 @@ impl Sessions {
     pub fn logged_out(&self) -> tokio::sync::watch::Receiver<u64> {
         self.generation.subscribe()
     }
+}
+
+fn now() -> u64 {
+    crate::net::date::unix_now()
 }
 
 /// Failed logins per client before it has to wait.
@@ -207,6 +273,18 @@ mod tests {
         assert!(!sessions.validate("nope"));
         sessions.clear();
         assert!(!sessions.validate(&token));
+    }
+
+    #[test]
+    fn sessions_survive_a_restart_until_cleared() {
+        let dir = std::env::temp_dir().join(format!("only-phil-sessions-{}", random_token()));
+        let path = dir.join("viewer-logins.json");
+        let token = Sessions::load(path.clone()).create();
+        let reloaded = Sessions::load(path.clone());
+        assert!(reloaded.validate(&token));
+        reloaded.clear();
+        assert!(!Sessions::load(path).validate(&token));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

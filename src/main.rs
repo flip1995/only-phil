@@ -124,7 +124,9 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
     let game = game::Game::load(settings.data_dir(), Some(settings.clone()));
     let state = AppState {
         settings: settings.clone(),
-        sessions: Arc::new(Sessions::default()),
+        sessions: Arc::new(Sessions::load(
+            settings.data_dir().join("viewer-logins.json"),
+        )),
         game: game.clone(),
         registry: registry.clone(),
         transport,

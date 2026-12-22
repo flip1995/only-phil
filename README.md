@@ -138,8 +138,9 @@ what works and what is still missing.
 In the control panel, under **Viewer password**, enter the password for your
 friends (at least 4 characters) and click **Save password**.
 
-Changing the password logs out everyone who is watching. After 5 wrong
-passwords, a visitor has to wait (30 seconds, longer each time).
+Friends stay logged in, also when only-phil restarts. Changing the password
+logs out everyone. After 5 wrong passwords, a visitor has to wait (30
+seconds, longer each time).
 
 Setup is done.
 

@@ -127,11 +127,31 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> Response 
         "authenticated": is_logged_in(&state, &headers),
         "wrapped_button": state.settings.get().wrapped_button,
     }));
-    // Every page load renews a valid account login in the browser, too.
-    match cookie(&headers, ACCOUNT_COOKIE).filter(|t| state.game.user_of_token(t).is_some()) {
-        Some(token) => ([(header::SET_COOKIE, account_cookie(token))], body).into_response(),
-        None => body.into_response(),
+    // Every page load renews valid logins in the browser, too.
+    let mut cookies = Vec::new();
+    if let Some(token) = session_token(&headers).filter(|t| state.sessions.validate(t)) {
+        cookies.push((header::SET_COOKIE, session_cookie(token)));
     }
+    if let Some(token) =
+        cookie(&headers, ACCOUNT_COOKIE).filter(|t| state.game.user_of_token(t).is_some())
+    {
+        cookies.push((header::SET_COOKIE, account_cookie(token)));
+    }
+    let mut response = body.into_response();
+    for (name, value) in cookies {
+        if let Ok(value) = value.parse() {
+            response.headers_mut().append(name, value);
+        }
+    }
+    response
+}
+
+/// The viewer login cookie, valid as long as the login.
+fn session_cookie(token: &str) -> String {
+    format!(
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
+        auth::SESSION_IDLE_TIMEOUT.as_secs()
+    )
 }
 
 /// The account login cookie, valid for [`LOGIN_IDLE_SECS`].
@@ -269,9 +289,11 @@ async fn login(
     }
     state.sessions.limiter.succeeded(client);
     let token = state.sessions.create();
-    let cookie =
-        format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800");
-    ([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response()
+    (
+        [(header::SET_COOKIE, session_cookie(&token))],
+        Json(json!({ "ok": true })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
