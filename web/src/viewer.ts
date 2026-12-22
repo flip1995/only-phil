@@ -14,7 +14,8 @@ import { Stats } from "./stats";
 import "./style.css";
 
 type Layer = "hi" | "lo";
-type StreamInfo = { id: number; title: string };
+/** `fps`: the frame rate Phil set for the stream. */
+type StreamInfo = { id: number; title: string; fps?: number };
 type TrackMapping = { mid: string; stream: number; kind: "audio" | "video" };
 type ServerMsg =
   | { type: "streams"; streams: StreamInfo[] }
@@ -240,6 +241,7 @@ class Viewer {
       mode: () => this.mode,
       streamOfTrack: (id) => this.trackStreams.get(id),
       streamTitle: (s) => this.streams.get(s)?.title ?? `Stream ${s}`,
+      nominalFps: (s) => this.streams.get(s)?.fps,
       openStreams: () => this.openStreams(),
       userPaused: (s) => this.userPaused.has(s),
       sourcePaused: (s) => this.paused.get(s),

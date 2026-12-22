@@ -31,6 +31,8 @@ export interface StatsHost {
   /** The stream a received track (MediaStreamTrack.id) belongs to. */
   streamOfTrack(trackId: string): number | undefined;
   streamTitle(stream: number): string;
+  /** The frame rate Phil set for the stream (sent by only-phil). */
+  nominalFps(stream: number): number | undefined;
   /** Streams with an open tile, in display order. */
   openStreams(): number[];
   /** Whether this viewer paused the stream (it then receives nothing). */
@@ -137,7 +139,7 @@ const HELP: Record<string, string> = {
   available:
     "How much download speed the browser thinks it has for this connection. If it is close to or below the stream's bitrate, the picture will stutter.",
   kbps: "Data received for this stream (video and sound). It depends on the quality and how much moves in the picture.",
-  fps: "Frames per second that arrive (received) and that this device turns into pictures (decoded). If both are low, Phil's side sends fewer; if only decoded is low, this device is too slow.",
+  fps: "Frames per second that arrive (received) and that this device turns into pictures (decoded). “of N” is the frame rate Phil set. If both are well below it, Phil's side sends fewer; if only decoded is low, this device is too slow.",
   dropped:
     "Frames this device threw away because it couldn't show them in time. More than a few per second means this device (CPU/GPU) is overloaded.",
   loss: "Share of network packets that never arrived. Above 1% causes artifacts or short freezes; above 5% is a bad network (often Wi-Fi).",
@@ -374,6 +376,7 @@ export class Stats {
       hints.push(...streamHints(this.host.streamTitle(stream), samples, this.streams.get(stream)!.info, {
         sourcePaused: this.host.sourcePaused(stream),
         rtt,
+        nominalFps: this.host.nominalFps(stream),
       }));
     }
     if (this.host.mode() === "relay") {
@@ -447,7 +450,7 @@ export class Stats {
       ...(note ? [el("p", { className: "hint" }, `Phil's side: ${note === "minimized" ? "window minimized" : note}`)] : []),
       grid([
         ["Bitrate", kbpsText(last?.kbps), "kbps"],
-        ["Frames", `${unit(last?.fpsReceived, 0)} in · ${unit(last?.fpsDecoded, 0)} shown fps`, "fps"],
+        ["Frames", framesText(last, this.host.nominalFps(stream)), "fps"],
         ["Dropped", unit(last?.droppedPerSec, 1, "/s"), "dropped"],
         ["Packet loss", unit(last?.lossPct, 1, "%"), "loss"],
         ["Jitter buffer", unit(last?.jitterBufferMs, 0, "ms"), "jitterBuffer"],
@@ -683,13 +686,19 @@ function decoderText(info: StreamInfo): string {
   return [info.decoder, kind].filter(Boolean).join(" · ");
 }
 
+/** "13 in · 13 shown of 30 fps". */
+function framesText(last: StreamSample | undefined, nominal: number | undefined): string {
+  const of = nominal ? ` of ${nominal}` : "";
+  return `${unit(last?.fpsReceived, 0)} in · ${unit(last?.fpsDecoded, 0)} shown${of} fps`;
+}
+
 // ---------- Diagnosis rules ----------
 
 function streamHints(
   name: string,
   s: StreamSample[],
   info: StreamInfo,
-  ctx: { sourcePaused?: string; rtt?: number },
+  ctx: { sourcePaused?: string; rtt?: number; nominalFps?: number },
 ): Hint[] {
   const hints: Hint[] = [];
   const loss = avg(s.map((x) => x.lossPct)) ?? 0;
@@ -726,7 +735,8 @@ function streamHints(
       evidence: `${fmt(dropped, 1)} dropped frames/s, loss ${fmt(loss, 1)}%`,
     });
   }
-  const budget = fpsIn && fpsIn > 0 ? 1000 / fpsIn : 33;
+  // Time per frame at the frame rate Phil set (else at what arrives).
+  const budget = 1000 / (ctx.nominalFps || (fpsIn && fpsIn > 0 ? fpsIn : 30));
   if (decode !== undefined && decode > budget * 0.7) {
     hints.push({
       level: "warn",
@@ -742,12 +752,20 @@ function streamHints(
       title: `${name}: Phil's window is ${ctx.sourcePaused}; the picture can't change.`,
       evidence: `source: ${ctx.sourcePaused}`,
     });
-  } else if (fpsIn !== undefined && fpsIn < 15 && networkClean && (dropped ?? 0) < 1 && kbps > 0) {
+  } else if (
+    fpsIn !== undefined &&
+    // Below 60 % of the rate Phil set (or below 15 fps if unknown).
+    fpsIn < (ctx.nominalFps ? ctx.nominalFps * 0.6 : 15) &&
+    networkClean &&
+    (dropped ?? 0) < 1 &&
+    kbps > 0
+  ) {
+    const of = ctx.nominalFps ? ` of ${ctx.nominalFps}` : "";
     hints.push({
       level: "info",
       confidence: "low",
-      title: `${name}: few frames arrive. Phil's PC sends fewer frames (a still picture, a covered or minimized window, or a busy PC).`,
-      evidence: `${fmt(fpsIn, 0)} fps in, ${fmt(fpsShown, 0)} fps shown, loss ${fmt(loss, 1)}%`,
+      title: `${name}: only ${fmt(fpsIn, 0)}${of} fps arrive. Phil's PC sends fewer frames (a still picture, a covered or minimized window, or a busy PC).`,
+      evidence: `${fmt(fpsIn, 0)} fps in${of ? ` (set: ${ctx.nominalFps})` : ""}, ${fmt(fpsShown, 0)} fps shown, loss ${fmt(loss, 1)}%`,
     });
   }
   return hints;

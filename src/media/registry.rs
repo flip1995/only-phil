@@ -17,6 +17,8 @@ use crate::platform::{self, AudioChoice, RunningSource, SourceSpec};
 pub struct StreamInfo {
     pub id: StreamId,
     pub title: String,
+    /// The frame rate Phil set for it (the viewer's stats compare to it).
+    pub fps: u32,
 }
 
 /// The streamer's local monitor for one stream (played only on the PC).
@@ -278,6 +280,7 @@ impl Registry {
         let info = StreamInfo {
             id,
             title: title.clone(),
+            fps: quality.borrow().fps,
         };
         let mut inner = self.inner.lock().unwrap();
         if inner.closed {
@@ -374,12 +377,16 @@ impl Registry {
     /// Changes how a stream is sent. The source's encoders pick it up with the
     /// next frame (and start with a keyframe), without restarting the stream.
     pub fn set_quality(&self, id: StreamId, quality: StreamQuality) -> Option<StreamQuality> {
-        let inner = self.inner.lock().unwrap();
-        let entry = inner.entries.iter().find(|e| e.info.id == id)?;
+        let mut inner = self.inner.lock().unwrap();
+        let entry = inner.entries.iter_mut().find(|e| e.info.id == id)?;
         let quality = quality.normalized();
         entry.quality.send_replace(quality);
         entry.keyframes.request(Layer::Hi);
         entry.keyframes.request(Layer::Lo);
+        if entry.info.fps != quality.fps {
+            entry.info.fps = quality.fps;
+            self.publish(&inner);
+        }
         tracing::info!(id, ?quality, "stream quality changed");
         Some(quality)
     }
