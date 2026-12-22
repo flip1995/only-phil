@@ -35,11 +35,19 @@ impl Default for Monitor {
     }
 }
 
+/// The longest stream name the control panel accepts, in characters.
+pub const MAX_NAME_CHARS: usize = 60;
+
 /// What the control panel knows about a stream.
 #[derive(Debug, Clone, Serialize)]
 pub struct StreamDetail {
     pub id: StreamId,
+    /// What viewers see: the name, or else the source's title.
     pub title: String,
+    /// The name the streamer gave it, if any.
+    pub name: Option<String>,
+    /// The source's own title (e.g. the window title when it started).
+    pub source_title: String,
     pub source: SourceSpec,
     pub monitor: Monitor,
     /// Where the stream's sound comes from, if the source says so.
@@ -55,7 +63,10 @@ pub struct StreamDetail {
 }
 
 struct Entry {
+    /// `info.title` is the name, or else `source_title`.
     info: StreamInfo,
+    source_title: String,
+    name: Option<String>,
     spec: SourceSpec,
     monitor: Monitor,
     monitor_level: Arc<MonitorLevel>,
@@ -140,6 +151,8 @@ impl Registry {
             .map(|e| StreamDetail {
                 id: e.info.id,
                 title: e.info.title.clone(),
+                name: e.name.clone(),
+                source_title: e.source_title.clone(),
                 source: e.spec.clone(),
                 monitor: e.monitor,
                 audio: e.source.audio_label(),
@@ -197,7 +210,10 @@ impl Registry {
             quality.subscribe(),
         );
         let source = platform::start(&spec, sink)?;
-        let info = StreamInfo { id, title };
+        let info = StreamInfo {
+            id,
+            title: title.clone(),
+        };
         let mut inner = self.inner.lock().unwrap();
         if inner.closed {
             // stop_all ran while the source started: stop it here instead of
@@ -208,6 +224,8 @@ impl Registry {
         }
         inner.entries.push(Entry {
             info: info.clone(),
+            source_title: title,
+            name: None,
             spec,
             monitor: Monitor::default(),
             monitor_level,
@@ -256,6 +274,23 @@ impl Registry {
         drop(entries);
     }
 
+    /// Names a stream for the viewers (their tab title). An empty name goes
+    /// back to the source's title. Returns the title viewers now see.
+    pub fn rename(&self, id: StreamId, name: &str) -> Option<String> {
+        let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
+        let mut inner = self.inner.lock().unwrap();
+        let entry = inner.entries.iter_mut().find(|e| e.info.id == id)?;
+        entry.name = (!name.is_empty()).then_some(name);
+        entry.info.title = entry
+            .name
+            .clone()
+            .unwrap_or_else(|| entry.source_title.clone());
+        let title = entry.info.title.clone();
+        self.publish(&inner);
+        tracing::info!(id, %title, "stream renamed");
+        Some(title)
+    }
+
     pub fn set_monitor(&self, id: StreamId, monitor: Monitor) -> bool {
         let mut inner = self.inner.lock().unwrap();
         match inner.entries.iter_mut().find(|e| e.info.id == id) {
@@ -300,6 +335,32 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_changes_what_viewers_see() {
+        let (media_tx, _media_rx) = mpsc::channel(16);
+        let registry = Registry::new(media_tx);
+        let spec = SourceSpec::TestPattern { variant: 1 };
+        let id = registry
+            .add(spec, "Window".into(), StreamQuality::default())
+            .unwrap()
+            .id;
+        assert_eq!(registry.rename(id, "  Match  ").as_deref(), Some("Match"));
+        assert_eq!(registry.streams()[0].title, "Match");
+        let detail = &registry.details()[0];
+        assert_eq!(detail.name.as_deref(), Some("Match"));
+        assert_eq!(detail.source_title, "Window");
+        // Empty: back to the source's title.
+        assert_eq!(registry.rename(id, " ").as_deref(), Some("Window"));
+        assert_eq!(registry.details()[0].name, None);
+        let long = "x".repeat(100);
+        assert_eq!(
+            registry.rename(id, &long).unwrap().chars().count(),
+            MAX_NAME_CHARS
+        );
+        assert_eq!(registry.rename(id + 1, "Nope"), None);
+        registry.stop_all();
+    }
 
     #[test]
     fn no_streams_start_after_stop_all() {

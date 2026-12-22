@@ -482,6 +482,11 @@ select:focus {
   max-width: 420px;
 }
 
+.sound-from .stream-name {
+  flex: 1 1 240px;
+  max-width: 420px;
+}
+
 .badge.warning {
   display: inline-block;
   margin-top: 4px;

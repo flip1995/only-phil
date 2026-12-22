@@ -138,6 +138,8 @@ Each stream in the control panel has these settings:
 
 - **🔈 and the slider:** mute or turn down the stream **for you only**. Your
   friends still hear it. This needs VB-CABLE.
+- **Name:** what your friends see on the stream's tab. Press Enter to save.
+  Leave it empty to show the window title.
 - **Sound from:** where the stream's sound comes from. *Automatic* takes the
   window's app. If the sound is missing or wrong, pick the right app. ♪ marks
   apps that play sound right now. **↻** refreshes the list.

@@ -404,6 +404,11 @@ class Viewer {
       if (!this.streams.has(Number(panel.params?.stream))) this.api.removePanel(panel);
     }
     this.removingProgrammatically = false;
+    // Phil may rename streams; a restored layout may also hold old titles.
+    for (const panel of this.api.panels) {
+      const s = this.streams.get(Number(panel.params?.stream));
+      if (s && panel.title !== s.title) panel.api.setTitle(s.title);
+    }
     // Add panels for new streams.
     for (const s of list) {
       if (!this.closed.has(s.id) && !this.api.getPanel(panelId(s.id))) this.addPanel(s);

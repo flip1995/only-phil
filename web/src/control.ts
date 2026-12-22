@@ -4,7 +4,10 @@ type SourceSpec = { kind: string; [key: string]: unknown };
 type Source = { spec: SourceSpec; title: string };
 type Stream = {
   id: number;
+  /** What viewers see: the name, or else the window title. */
   title: string;
+  name: string | null;
+  source_title: string;
   source: SourceSpec;
   monitor: { muted: boolean; volume: number };
   audio?: string;
@@ -661,6 +664,8 @@ let shownStreams = "";
 
 async function loadStreams() {
   const { streams } = await api<{ streams: Stream[] }>("GET", "/api/streams");
+  // Don't throw away a name that is being typed.
+  if (document.activeElement?.classList.contains("stream-name")) return;
   // Only re-render when the list changed, so sliders aren't reset mid-drag.
   const key = JSON.stringify([
     streams.map((s) => [s.id, s.title, s.audio, s.audio_choice, s.paused, s.quality]),
@@ -723,8 +728,51 @@ function streamRow(stream: Stream) {
     "div",
     { className: "stream-item" },
     el("div", { className: "stream-row" }, title, mute, volume, remove),
+    namePicker(stream),
     soundPicker(stream),
     qualityPicker(stream),
+  );
+}
+
+/** The stream's name on the viewers' tabs. Empty: the window title. */
+function namePicker(stream: Stream) {
+  const input = el("input", {
+    className: "stream-name",
+    value: stream.name ?? "",
+    placeholder: stream.source_title,
+    maxLength: 60,
+    title: "The name your friends see on this stream's tab. Leave empty to use the window title.",
+  });
+  const status = el("span", { className: "hint" });
+  let saved = stream.name ?? "";
+  const save = async () => {
+    const name = input.value.trim();
+    if (name === saved) return;
+    status.textContent = "Saving…";
+    try {
+      await api("POST", `/api/streams/${stream.id}/name`, { name });
+      saved = name;
+      status.textContent = "";
+      input.blur();
+      await loadStreams();
+    } catch (err) {
+      status.textContent = String((err as Error).message);
+    }
+  };
+  input.addEventListener("change", save);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") save();
+    if (e.key === "Escape") {
+      input.value = saved;
+      input.blur();
+    }
+  });
+  return el(
+    "div",
+    { className: "sound-from name" },
+    el("span", { className: "hint" }, "Name"),
+    input,
+    status,
   );
 }
 

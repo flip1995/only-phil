@@ -27,6 +27,7 @@ pub fn router(state: AppState, port: u16) -> Router {
         .route("/api/streams/{id}/monitor", post(set_monitor))
         .route("/api/streams/{id}/audio-source", post(set_audio_source))
         .route("/api/streams/{id}/quality", post(set_quality))
+        .route("/api/streams/{id}/name", post(rename_stream))
         .route("/api/audio-sessions", get(audio_sessions))
         .route("/api/password", post(set_password))
         .route("/api/settings", get(settings).post(update_settings))
@@ -144,6 +145,23 @@ async fn set_quality(
         tracing::warn!("couldn't remember the stream quality: {e:#}");
     }
     Json(json!({ "quality": quality })).into_response()
+}
+
+#[derive(Deserialize)]
+struct RenameStream {
+    name: String,
+}
+
+/// Names a stream for the viewers (their tab title); empty = the window title.
+async fn rename_stream(
+    State(state): State<AppState>,
+    Path(id): Path<StreamId>,
+    Json(req): Json<RenameStream>,
+) -> Response {
+    match state.registry.rename(id, &req.name) {
+        Some(title) => Json(json!({ "title": title })).into_response(),
+        None => error(StatusCode::NOT_FOUND, "no such stream"),
+    }
 }
 
 async fn remove_stream(State(state): State<AppState>, Path(id): Path<StreamId>) -> Response {
