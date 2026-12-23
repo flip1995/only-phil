@@ -369,7 +369,7 @@ pub async fn setup(
         database_id,
         api_token: Some(token),
         hostname,
-        worker_version: env!("CARGO_PKG_VERSION").to_owned(),
+        worker_version: worker::fingerprint(),
     };
     settings
         .update(|s| s.hosting = hosting)
@@ -422,10 +422,10 @@ async fn deploy(
     Ok(())
 }
 
-/// Uploads the Worker again if it is from another only-phil version.
+/// Uploads the Worker again if it is from another only-phil build.
 pub async fn redeploy_if_outdated(settings: &SettingsStore) {
     let hosting = settings.get().hosting;
-    let version = env!("CARGO_PKG_VERSION");
+    let version = worker::fingerprint();
     if !hosting.enabled || hosting.worker_version == version {
         return;
     }
@@ -436,8 +436,8 @@ pub async fn redeploy_if_outdated(settings: &SettingsStore) {
     let mut log = Vec::new();
     match deploy(&api, &hosting.database_id, &hosting.hostname, &mut log).await {
         Ok(()) => {
-            tracing::info!(version, "site Worker updated");
-            let _ = settings.update(|s| s.hosting.worker_version = version.to_owned());
+            tracing::info!(%version, "site Worker updated");
+            let _ = settings.update(|s| s.hosting.worker_version = version);
         }
         Err(e) => tracing::warn!("couldn't update the site Worker: {e}"),
     }
@@ -450,7 +450,7 @@ pub async fn redeploy(settings: &SettingsStore) -> Result<Vec<String>, String> {
     let api = cloudflare::Api::new(&hosting.account_id, &token);
     let mut log = Vec::new();
     deploy(&api, &hosting.database_id, &hosting.hostname, &mut log).await?;
-    let version = env!("CARGO_PKG_VERSION").to_owned();
+    let version = worker::fingerprint();
     let _ = settings.update(|s| s.hosting.worker_version = version);
     Ok(log)
 }

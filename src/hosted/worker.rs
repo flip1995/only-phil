@@ -43,6 +43,16 @@ pub fn script() -> String {
     script_with(&assets)
 }
 
+/// Identifies the uploaded Worker: the version plus a hash of the script, so
+/// a new build re-uploads it even when the version number stayed the same
+/// (test builds).
+pub fn fingerprint() -> String {
+    use sha2::Digest as _;
+    let hash = sha2::Sha256::digest(script().as_bytes());
+    let hex: String = hash[..6].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}+{hex}", env!("CARGO_PKG_VERSION"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
