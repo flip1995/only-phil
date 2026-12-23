@@ -79,9 +79,11 @@ pub struct Notice {
 /// The longest gift message, in characters.
 pub const MAX_GIFT_MESSAGE: usize = 60;
 
-/// One gift between friends, as kept in `gifts.json` for Phil.
+/// One gift between friends, or points given (taken) in the dashboard, as
+/// kept in `gifts.json` for Phil.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Gift {
+    /// The giving friend; empty for points from the dashboard.
     pub from: String,
     pub to: String,
     pub amount: u64,
@@ -89,6 +91,12 @@ pub struct Gift {
     pub message: Option<String>,
     /// Unix seconds.
     pub at: u64,
+    /// Given (or taken) in the dashboard, not by a friend.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dashboard: bool,
+    /// Dashboard only: `amount` was taken away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub taken: bool,
 }
 
 /// `<data dir>/gifts.json`: every gift ever, oldest first.
@@ -947,6 +955,8 @@ impl Game {
             amount,
             message: message.clone(),
             at: now(),
+            dashboard: false,
+            taken: false,
         });
         self.save_accounts(&state);
         self.save_gifts(&state);
@@ -1068,6 +1078,17 @@ impl Game {
         };
         let (name, after) = (account.username.clone(), account.points);
         self.save_accounts(&state);
+        // Listed with the friends' gifts (what really moved; not in Wrapped).
+        state.gifts.gifts.push(Gift {
+            from: String::new(),
+            to: name.clone(),
+            amount: after.abs_diff(before),
+            message: None,
+            at: now(),
+            dashboard: true,
+            taken: after < before,
+        });
+        self.save_gifts(&state);
         drop(state);
         let text = if after >= before {
             format!("Phil gave you {} ★.", after - before)
@@ -1270,6 +1291,16 @@ mod tests {
         assert_eq!(notices.try_recv().unwrap().text, "Phil took 300 ★.");
         assert!(game.give_points("Max", 0).is_err());
         assert!(game.give_points("Max", Game::MAX_GIFT + 1).is_err());
+        // Listed (newest first) with what really moved, marked as the dashboard's.
+        let listed: Vec<(u64, bool, bool)> = game
+            .gifts()
+            .iter()
+            .map(|g| (g.amount, g.dashboard, g.taken))
+            .collect();
+        assert_eq!(
+            listed,
+            [(300, true, true), (200, true, true), (500, true, false)]
+        );
         assert!(game.give_points("Nobody", 5).is_err());
         drop(game);
         assert_eq!(points(&Game::load(dir.clone(), None), "Max"), 0);

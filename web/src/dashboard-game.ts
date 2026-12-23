@@ -27,7 +27,16 @@ type User = {
   online: boolean;
 };
 
-type Gift = { from: string; to: string; amount: number; message?: string; at: number };
+/** `dashboard`: given (or with `taken`, taken away) with Give here. */
+type Gift = {
+  from: string;
+  to: string;
+  amount: number;
+  message?: string;
+  at: number;
+  dashboard?: boolean;
+  taken?: boolean;
+};
 
 const MAX_ANSWERS = 6;
 
@@ -108,7 +117,7 @@ export function renderGame() {
     el(
       "p",
       { className: "hint" },
-      "Every gift between friends, newest first. To undo one, take the points back with Give (a minus).",
+      "Every gift between friends and every Give here (Dashboard), newest first. To undo a gift, take the points back with Give (a minus).",
     ),
     giftsList,
   );
@@ -350,8 +359,13 @@ function showGifts(gifts: Gift[]) {
           "tr",
           {},
           el("td", { className: "hint" }, when(g.at)),
-          el("td", {}, `${g.from} → ${g.to}`),
-          el("td", {}, stars(g.amount)),
+          el(
+            "td",
+            {},
+            g.dashboard ? el("span", { className: "hint" }, "Dashboard") : g.from,
+            ` → ${g.to}`,
+          ),
+          el("td", {}, g.dashboard ? `${g.taken ? "−" : "+"}${stars(g.amount)}` : stars(g.amount)),
           el("td", {}, g.message ?? ""),
         ),
       ),
