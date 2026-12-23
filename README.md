@@ -46,7 +46,7 @@ of your password is stored.
 **Predictions.** Phil can ask a multiple-choice question. It shows up at the
 bottom left: pick an answer and bet some of your points. When Phil picks the
 right answer, everybody who picked it shares all the points bet, by how much
-they bet. If nobody picked it, everybody gets their points back. For 1,000 ★ you
+they bet. If nobody picked it, all points bet are lost. For 1,000 ★ you
 can **Ask a question** yourself: the 1,000 ★ become your bet on your own answer,
 and you close betting and pick the winner. Don't want them? Untick **Show
 predictions** in the Account menu; you still collect points.

@@ -123,7 +123,7 @@ shortens it for development).
 Predictions run open → locked → resolved, or cancelled. On resolve, the whole
 pot goes to the stakes on the winning answer in proportion, rounded down; the
 leftover goes to the biggest winning stake (earliest bet on a tie). Nobody on
-the winner, or cancel: every stake goes back. Refund (Phil, resolved only,
+the winner: every stake is lost. Cancel: every stake goes back. Refund (Phil, resolved only,
 once) gives each account `stake − payout`, never taking a balance below 0; what
 couldn't be taken back is recorded with the prediction. Trust model: a friend
 who bought a question (1,000 points, which become their stake) locks and

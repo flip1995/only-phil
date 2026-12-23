@@ -4,7 +4,7 @@
 //! Payout rule: the whole pot goes to the bettors on the winning answer, in
 //! proportion to their stakes, rounded down; what rounding leaves over goes
 //! to the biggest winning stake (on a tie, the earliest bet). If nobody picked
-//! the winning answer, everybody gets their stake back.
+//! the winning answer, every stake is lost (the pot goes to nobody).
 
 use serde::{Deserialize, Serialize};
 
@@ -119,7 +119,8 @@ impl Prediction {
 }
 
 /// What each bettor gets back when `winner` wins (stake included), in bet
-/// order. The amounts add up to the pot.
+/// order. The amounts add up to the pot, unless nobody picked the winner:
+/// then everybody gets 0.
 pub fn payouts(bets: &[Bet], winner: usize) -> Vec<Payout> {
     let pot: u64 = bets.iter().map(|b| b.amount).sum();
     let winning: u64 = bets
@@ -128,12 +129,12 @@ pub fn payouts(bets: &[Bet], winner: usize) -> Vec<Payout> {
         .map(|b| b.amount)
         .sum();
     if winning == 0 {
-        // Nobody picked it: everybody gets their stake back.
+        // Nobody picked it: every stake is lost.
         return bets
             .iter()
             .map(|b| Payout {
                 user: b.user.clone(),
-                got: b.amount,
+                got: 0,
             })
             .collect();
     }
@@ -266,9 +267,9 @@ mod tests {
     }
 
     #[test]
-    fn nobody_on_the_winner_means_everybody_gets_their_stake_back() {
+    fn nobody_on_the_winner_means_every_stake_is_lost() {
         let bets = [bet("a", 0, 100), bet("b", 1, 50)];
-        assert_eq!(got(&payouts(&bets, 2)), [100, 50]);
+        assert_eq!(got(&payouts(&bets, 2)), [0, 0]);
         assert!(payouts(&[], 0).is_empty());
     }
 

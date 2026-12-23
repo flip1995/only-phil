@@ -695,18 +695,12 @@ impl Game {
         prediction.winner = Some(winner);
         prediction.payouts = payouts.clone();
         prediction.ended = Some(now());
-        let nobody = !prediction.bets.iter().any(|b| b.answer == winner);
         let notices: Vec<Notice> = prediction
             .bets
             .iter()
             .map(|bet| {
                 let got = prediction.got(&bet.user);
-                let text = if nobody {
-                    format!(
-                        "Nobody picked \"{answer}\": your {} ★ are back.",
-                        bet.amount
-                    )
-                } else if bet.answer == winner {
+                let text = if bet.answer == winner {
                     format!("\"{answer}\" won! You get {got} ★ (+{}).", got - bet.amount)
                 } else {
                     format!("\"{answer}\" won. Your {} ★ are gone.", bet.amount)
@@ -1174,7 +1168,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_or_nobody_on_the_winner_gives_stakes_back() {
+    fn cancelling_gives_stakes_back_nobody_on_the_winner_loses_them() {
         let (game, dir) = game();
         game.create_account("Max", "pass1").unwrap();
         give(&game, "Max", 500);
@@ -1187,9 +1181,12 @@ mod tests {
         game.bet("Max", a, 0, 200).unwrap();
         game.bet("Max", b, 0, 100).unwrap();
         assert_eq!(points(&game, "Max"), 200);
+        // Max bet on "x", "y" won (nobody picked it): his 200 are gone.
         game.resolve(&Actor::Phil, a, 1).unwrap();
+        assert_eq!(points(&game, "Max"), 200);
+        // Cancelled: the 100 come back.
         game.cancel(b).unwrap();
-        assert_eq!(points(&game, "Max"), 500);
+        assert_eq!(points(&game, "Max"), 300);
         assert!(game.cancel(b).is_err());
         assert!(game.refund(b).is_err(), "cancelled: nothing to undo");
         let _ = std::fs::remove_dir_all(dir);
