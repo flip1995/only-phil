@@ -8,7 +8,7 @@ import { post } from "./login";
 
 export type AccountView = {
   username: string;
-  /** Brought over from only-phil 1.x without a password. */
+  /** The account has no password yet. */
   needs_password: boolean;
   points: number;
   opted_out: boolean;
@@ -97,7 +97,7 @@ export class GameUi {
     }
   }
 
-  /** Accounts from only-phil 1.x have no password: the friend sets one. */
+  /** An account without a password: the friend sets one. */
   private openPasswordDialog(a: AccountView) {
     const password = el("input", {
       type: "password",

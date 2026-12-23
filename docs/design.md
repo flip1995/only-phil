@@ -125,9 +125,8 @@ between friends (from, to, amount, optional message, time; amounts are
 unsigned, so a gift can't take points). Account logins share the viewer
 login's guessing limit.
 
-Passwords: Phil never sets or sees a friend's password. Accounts brought over
-from 1.x have no hash (`hash = ''`); logging in to one answers "needs a new
-password". A friend still logged in sets one from the page
+Passwords: Phil never sets or sees a friend's password. An account without a
+password (`hash = ''`) answers "needs a new password" on login. A friend still logged in sets one from the page
 (`POST /api/account/password`, only while the hash is empty); otherwise Phil's
 **Password link** creates a one-time token (only its SHA-256 in
 `password_links`, 7 days, a new link replaces the old one) for `/password#<token>`,
@@ -170,8 +169,8 @@ database `only-phil`, run the migrations, copy all tables from the local file
 module: `cloudflare/hosted/worker.js` with every friend-facing file of
 `web/dist` built in as base64, D1 bound as `DB`), and set the routes
 `host/*` → Worker and `host/api/ws*` → no Worker (the stream WebSocket goes
-straight to the PC). Other routes on the same address (the 1.x "PC is off"
-Worker on `host/`) are pointed at the new Worker, as they would win for their
+straight to the PC). Other routes on the same address (e.g. the simple "PC is off"
+Worker, `cloudflare/offline-page.js`, on `host/`) are pointed at the new Worker, as they would win for their
 paths. A new only-phil version uploads its Worker on the next start.
 
 The Worker first passes every request through to the PC. On 530 (Tunnel

@@ -330,7 +330,7 @@ mod tests {
         assert!(!verify_password("hunter43", &hash));
         assert!(!verify_password("hunter42", "not a hash"));
         assert!(!verify_password("", ""));
-        // 1.x hashes (Argon2) aren't accepted any more.
+        // Other formats (Argon2) aren't accepted.
         assert!(!is_password_hash(
             "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGg"
         ));

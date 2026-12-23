@@ -1043,7 +1043,7 @@ async function loadSettings() {
   const st = settings;
   if (!st.password_set && !passwordStatus.textContent) {
     passwordStatus.textContent =
-      "No viewer password yet: friends can't log in. (Passwords from only-phil 1.x can't be read any more; set it again.)";
+      "No viewer password yet: friends can't log in.";
   }
 
   // ---- Web access ----
@@ -1604,7 +1604,7 @@ async function loadHosting(keepLog: Element[] = []) {
       "p",
       { className: "hint" },
       `Now: everything is on this PC (${h.local_file}). Setting up copies it to D1, uploads the Worker and points ` +
-        'your site\'s address at it (a 1.x "PC is off" Worker there is replaced). You can go back any time.',
+        'your site\'s address at it (a "PC is off" Worker there is replaced). You can go back any time.',
     ),
     form,
     error,

@@ -10,8 +10,8 @@
 //!
 //! Everything is kept in memory and saved to the database ([`crate::db`])
 //! after every change. Passwords are PBKDF2 hashes ([`crate::auth`]);
-//! accounts brought over from 1.x have none until their friend sets one (a
-//! password link from Phil, or the prompt while still logged in).
+//! an account without one gets it from its friend (a password link from
+//! Phil, or the prompt while still logged in).
 //!
 //! Predictions only run during streams: starting one and betting need a
 //! running stream, and when the last stream stops, betting closes (as if
@@ -139,7 +139,7 @@ fn clean_message(raw: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AccountView {
     pub username: String,
-    /// Brought over from 1.x without a password: the page asks for one.
+    /// The account has no password: the page asks for one.
     pub needs_password: bool,
     pub points: u64,
     pub opted_out: bool,
@@ -186,7 +186,7 @@ pub struct MyBet {
 #[derive(Debug, Clone, Serialize)]
 pub struct UserRow {
     pub username: String,
-    /// No password yet (from 1.x): send a password link.
+    /// No password yet: send a password link.
     pub needs_password: bool,
     pub points: u64,
     pub blocked: bool,
@@ -239,7 +239,7 @@ struct GameState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginFailure {
     Wrong,
-    /// The account has no password yet (brought over from 1.x).
+    /// The account has no password yet.
     NeedsPassword,
 }
 
@@ -1355,7 +1355,7 @@ impl Game {
         Ok((name, login))
     }
 
-    /// Whether this account has no password yet (brought over from 1.x).
+    /// Whether this account has no password yet.
     pub fn needs_password(&self, username: &str) -> bool {
         let state = self.state.lock().unwrap();
         state
@@ -1652,7 +1652,7 @@ mod tests {
     #[tokio::test]
     async fn accounts_without_a_password_get_one_by_link_or_prompt() {
         let (game, db) = game().await;
-        // As the 1.x import tool leaves them: no hash, still logged in somewhere.
+        // No hash, still logged in somewhere.
         db.push(vec![
             sql!("INSERT INTO accounts (name_key, username, hash, points) VALUES ('max', 'Max', '', 300)"),
             sql!(

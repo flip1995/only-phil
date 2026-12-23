@@ -32,7 +32,7 @@ pub enum WebAccess {
 #[serde(default)]
 pub struct Settings {
     /// PBKDF2 hash of the viewer password ([`crate::auth`]). `None` until
-    /// one is set; a 1.x (Argon2) hash counts as not set.
+    /// one is set; a hash in another format counts as not set.
     pub password_hash: Option<String>,
     /// Port of the viewer page (bound to 127.0.0.1; the Tunnel origin).
     pub viewer_port: u16,
@@ -863,7 +863,7 @@ mod tests {
         assert_eq!(reloaded.transport, Transport::Cloudflare);
         assert_eq!(reloaded.udp_port, 50443);
         assert!(reloaded.view().password_set);
-        // A 1.x (Argon2) viewer password counts as not set: Phil sets it again.
+        // A hash in another format (Argon2) counts as not set: Phil sets it again.
         let old = Settings {
             password_hash: Some("$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".into()),
             ..Settings::default()

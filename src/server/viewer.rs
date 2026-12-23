@@ -765,8 +765,7 @@ struct NewPassword {
     password: String,
 }
 
-/// A friend still logged in on an account without a password (from 1.x)
-/// sets one.
+/// A friend still logged in on an account without a password sets one.
 async fn set_own_password(
     State(state): State<AppState>,
     headers: HeaderMap,

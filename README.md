@@ -153,9 +153,7 @@ what works and what is still missing.
 #### 6. Set the viewer password
 
 In the control panel, under **Viewer password**, enter the password for your
-friends (at least 4 characters) and click **Save password**. (Coming from
-only-phil 1.x? Set it again: 2.0 stores passwords differently. Friends who
-are logged in stay logged in.)
+friends (at least 4 characters) and click **Save password**.
 
 Friends stay logged in, also when only-phil restarts. Changing the password
 logs out everyone. After 5 wrong passwords, a visitor has to wait (30
@@ -216,9 +214,8 @@ Friends can also buy a prediction for 1,000 ★ and resolve or cancel it themsel
 someone abuses that, **Refund** under **History** undoes a resolved prediction
 (stakes back, winnings taken back, never below 0), and under **Users** you can
 untick **May predict** for them or delete the account. **Password link** makes a
-one-time link (7 days) for a friend who needs a new password (accounts from
-1.x, or a forgotten password): send it to them, they set the password
-themselves. You never see or set friends' passwords.
+one-time link (7 days) for a friend who forgot their password: send it to
+them, they set a new password themselves. You never see or set friends' passwords.
 **Give** adds points to a friend's account (a minus takes some away, never
 below 0); they get a notice. **Gifts** lists every gift between friends and
 every **Give** (as "Dashboard"); if a gift looks like abuse (e.g. points
@@ -416,7 +413,7 @@ right now", and the page reloads by itself every 30 seconds.
 | "Install Google Chrome to use browser streams" | Install Google Chrome ([step 3](#3-install-google-chrome)) and try again. |
 | only-phil shows "couldn't start" | The message names the problem and the settings file. A damaged settings file is renamed to `settings.toml.broken`, and only-phil starts with default settings. |
 | "Too many attempts, try again in …" on the login page | Someone entered a wrong password 5 times. Wait the time shown, then use the right password. |
-| A friend sees "This account needs a new password" | Their account is from only-phil 1.x. Click **Password link** next to them under **Users** and send them the link. |
+| A friend sees "This account needs a new password" | The account has no password yet. Click **Password link** next to them under **Users** and send them the link. |
 | **Hosting** says it can't reach D1 | Check your internet. only-phil keeps the changes and sends them once D1 answers. If it says the token lacks permissions, create a new token with the four permissions above and set up hosting again. |
 
 ### Self-test
@@ -434,21 +431,6 @@ The self-test checks that per-app sound and "mute for me" work on your PC.
    meanwhile.
 4. The result says **PASS** or **FAIL**. It is also saved as
    `selftest-audio.txt` in `%LOCALAPPDATA%\only-phil`.
-
-### Upgrading from only-phil 1.x
-
-only-phil 2.0 keeps its data in `only-phil.sqlite` instead of the JSON files
-(`accounts.json`, `predictions.json`, `gifts.json`, `viewer-logins.json`,
-`wrapped\*.jsonl`). A one-time tool brings them over: it is on the
-`json-import` branch (`only-phil import-json`; see that branch's README). Run it
-once before starting 2.0 for the first time. Afterwards:
-
-- set the viewer password again (Control panel → **Viewer password**);
-  friends who are logged in stay logged in;
-- friends set new account passwords themselves: logged-in friends get asked,
-  everyone else gets a **Password link** from you.
-
----
 
 ## Development
 
@@ -486,7 +468,7 @@ a stand-in that can't store anything).
 **Releasing:** set `version` in `Cargo.toml`, commit, then push a matching tag:
 
 ```sh
-git tag v1.0.0 && git push origin v1.0.0
+git tag v2.0.1 && git push origin v2.0.1
 ```
 
 GitHub Actions builds `only-phil.exe` and publishes it as a GitHub Release.

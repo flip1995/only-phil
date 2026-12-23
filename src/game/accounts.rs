@@ -9,7 +9,7 @@ pub const MAX_NAME: usize = 24;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Account {
     pub username: String,
-    /// PBKDF2 hash of the password; empty: none yet (an account from 1.x).
+    /// PBKDF2 hash of the password; empty: none yet.
     pub hash: String,
     #[serde(default)]
     pub points: u64,

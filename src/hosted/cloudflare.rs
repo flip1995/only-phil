@@ -49,7 +49,7 @@ pub fn wanted_routes(host: &str, script: &str) -> Vec<(String, Option<String>)> 
 }
 
 /// Changes that make `existing` serve the site from `script`. Other routes
-/// on the same address (like the 1.x "PC is off" Worker on `host/`) would
+/// on the same address (like the simple "PC is off" Worker on `host/`) would
 /// win over `host/*` for their paths, so they point to `script` too.
 pub fn plan_routes(existing: &[Route], host: &str, script: &str) -> Vec<RouteChange> {
     let wanted = wanted_routes(host, script);
@@ -304,7 +304,7 @@ mod tests {
     fn routes_take_over_the_site_but_leave_other_addresses() {
         let host = "stream.example.com";
         let existing = [
-            // The 1.x "PC is off" Worker on the start page.
+            // The simple "PC is off" Worker on the start page.
             route("1", "stream.example.com/", Some("offline-page")),
             route("2", "blog.example.com/*", Some("blog")),
         ];
