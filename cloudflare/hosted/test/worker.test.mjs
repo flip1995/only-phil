@@ -241,6 +241,26 @@ test("gifts match the test vectors", async () => {
   }
 });
 
+test("gift messages match the test vectors", async () => {
+  const { mf, db } = await setup();
+  try {
+    const max = await loggedIn(mf, "192.0.2.1");
+    await max.call("/api/account/create", { username: "Max", password: "pass1" });
+    const anna = await loggedIn(mf, "192.0.2.2");
+    await anna.call("/api/account/create", { username: "Anna", password: "pass1" });
+    await db.prepare("UPDATE accounts SET points = 1000 WHERE name_key = 'max'").run();
+    for (const c of vectors.gift_messages) {
+      await db.prepare("DELETE FROM gifts").run();
+      const r = await max.call("/api/account/gift", { to: "Anna", amount: 1, message: c.in });
+      assert.equal(r.status, 200, JSON.stringify(c));
+      const gift = JSON.parse((await db.prepare("SELECT data FROM gifts").first()).data);
+      assert.equal(gift.message ?? "", c.out, JSON.stringify(c));
+    }
+  } finally {
+    await mf.dispose();
+  }
+});
+
 test("gift amounts must be whole and positive", async () => {
   const { mf } = await setup();
   try {
