@@ -33,7 +33,7 @@ Viewers control their own layout. The streamer controls what is streamed.
 | Media path | Direct (default) or Cloudflare Realtime SFU; opt-in relay for viewers whose direct connection fails | Direct is free; the SFU needs upload only once per stream and reaches IPv4-only viewers. |
 | Video through the Tunnel | Never | Tunnel hostnames carry no UDP, and Cloudflare's terms forbid video through the proxy on non-Enterprise plans. |
 | Access | One shared viewer password (min. 4 characters), hashed with PBKDF2-HMAC-SHA256 (100,000 rounds, the most Workers' Web Crypto allows); session cookie (400 days, renewed on every visit, only its SHA-256 stored in the database so restarts keep friends logged in). Failed logins are limited per client (5 in 10 min, then 30 s lockout doubling up to 15 min; client = `CF-Connecting-IP` behind the Tunnel) and globally (30/min). A new password logs out everyone. | Simplest for friends, safe enough on the internet. |
-| Crypto and TLS | str0m with `wincrypto` (Windows CNG) on Windows, `rust-crypto` elsewhere; `reqwest` with `native-tls` | No C code in the Windows build, except ring for ACME (default feature `acme`). |
+| Crypto and TLS | str0m with `wincrypto` (Windows CNG) on Windows, `rust-crypto` elsewhere; `reqwest` with `native-tls` | No C code in the Windows build, except ring for ACME (default feature `acme`) and SQLite (default feature `sqlite`). |
 | Storage | One SQL schema (`src/db/schema/`) on two backends: a local SQLite file (`rusqlite`, default feature `sqlite`) or Cloudflare D1 over its REST API (hosted mode). The app keeps its data in memory and writes differences. | Same code path in both modes; switching modes copies tables. |
 | Hosting (optional) | D1 + a Worker on the site's address that passes through to the PC and answers from D1 while the PC is off; only-phil uploads it itself | Free plan; the site works while the PC is off; no extra service. |
 | Release | Tag `vX.Y.Z` publishes `only-phil.exe` (static CRT) as a GitHub Release; CI builds also keep `only_phil.pdb` as an artifact | Download and run, no installer. |
@@ -57,16 +57,18 @@ Viewers control their own layout. The streamer controls what is streamed.
 | `src/net/tunnel.rs` | Downloads and supervises `cloudflared` |
 | `src/net/dyndns.rs`, `stun.rs`, `https.rs` | DynDNS updates, public IPv4 via STUN, HTTPS with Let's Encrypt |
 | `src/net/reachability.rs` | The control panel's connection test |
+| `src/net/date.rs` | Calendar math for the relay's billing periods (UTC) |
 | `src/platform/mod.rs` | Platform interface, subcommands, data dir |
 | `src/platform/convert.rs` | BGRA to NV12 scaling |
 | `src/platform/stream_profile.rs` | The Chrome stream profile template and its copies |
 | `src/platform/test_pattern.rs`, `tone.rs` | Test sources outside Windows |
 | `src/platform/windows/` | Capture, encoder, browser, tray, autostart, self-test, watchdog |
 | `src/platform/windows/audio/` | Capture, sessions, routing (`route.rs`), local monitor |
-| `src/wrapped/` | Yearly stats: collector and file format (`mod.rs`), summary and personal year (`summary.rs`), sample data (`sample.rs`) |
+| `src/wrapped/` | Yearly stats: collector and line format (`mod.rs`), summary and personal year (`summary.rs`), sample data (`sample.rs`) |
 | `src/game/` | Accounts, points and predictions (`mod.rs`), payout and refund rules (`predictions.rs`), usernames (`accounts.rs`) |
 | `web/src/viewer.ts`, `web/src/control.ts` | Viewer page and control panel |
 | `web/src/login.ts`, `web/src/wrapped.ts` | Shared login form (viewer password, optional account); the Wrapped slideshow |
+| `web/src/stats.ts` | The viewer's Stats panel (D key): connection and frame numbers from `getStats()`, JSON export |
 | `web/src/game.ts`, `web/src/dashboard-game.ts` | Account menu, prediction cards and toasts; the control panel's Predictions and Users |
 
 ## Signaling
@@ -84,6 +86,7 @@ JSON over the WebSocket `/api/ws` on the viewer port (session cookie required).
 | server → browser | `{type:"account", account}` | The friend's account and points (`null`: none); on connect and on change. |
 | server → browser | `{type:"predictions", predictions}` | Running predictions with pools and the friend's bet; empty for guests and opted-out accounts. |
 | server → browser | `{type:"notice", text}` | A toast, e.g. a prediction's result. |
+| server → browser | `{type:"keepalive"}` | Every 25 s, so Cloudflare doesn't close the idle WebSocket (it does after 100 s). |
 | browser → server | `{type:"answer", sdp}` | Answer to the last offer. |
 | browser → server | `{type:"subscribe", streams:[ids]}` | Streams the viewer has open and not paused; others get no media. |
 | browser → server | `{type:"quality", stream, layer:"hi"\|"lo"}` | Layer per stream: the viewer's choice, or picked from the tile width with "Auto". |
@@ -290,9 +293,12 @@ only-phil enforces a monthly limit itself (default 950 GB of the free
   key). While the setup window is open, browser streams are refused.
 - **Autostart:** `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value
   `only-phil`, with `--autostart` (tray icon only, no browser tab).
-- **Data dir:** `%LOCALAPPDATA%\only-phil`: log (`only-phil.log`), browser
-  profiles, routing journal, self-test report, `cloudflared`, ACME
-  certificates. Settings are in `%APPDATA%\only-phil\settings.toml`.
+- **Data dir:** `%LOCALAPPDATA%\only-phil`: the database (`only-phil.sqlite`;
+  in hosted mode `hosted-cache.json` and `hosted-pending.json` instead), log
+  (`only-phil.log`), browser profiles and the stream profile
+  (`chrome-stream-profile`), routing journal, Wrapped exits
+  (`wrapped-exits.jsonl`), self-test report, `cloudflared`, ACME certificates.
+  Settings are in `%APPDATA%\only-phil\settings.toml`.
 - **Known limits:** UWP apps under `ApplicationFrameHost.exe` need "Sound from"
   set by hand. DRM video shows black. Local addresses are read once at
   startup, so a new IPv6 prefix needs a restart.
@@ -304,8 +310,8 @@ everything except capture runs on Linux and macOS.
 
 | Variable | Effect |
 |---|---|
-| `ONLY_PHIL_CONFIG_DIR` | Settings directory (also used for `cloudflared` and certificates) |
-| `ONLY_PHIL_DATA_DIR` | Data dir for logs, browser profiles, journal, self-test |
+| `ONLY_PHIL_CONFIG_DIR` | Settings directory (also used for `cloudflared`, certificates, the database, Wrapped exits and the hosted-mode files) |
+| `ONLY_PHIL_DATA_DIR` | Data dir for logs, browser profiles, journal, self-test (not the database) |
 | `ONLY_PHIL_UDP_PORT` | UDP port for media (443 needs privileges on Linux) |
 | `ONLY_PHIL_LOOPBACK=1` | Also offer `127.0.0.1` as a media address |
 | `ONLY_PHIL_NO_BROWSER` | Don't open the control panel on start |

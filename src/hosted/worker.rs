@@ -58,7 +58,7 @@ mod tests {
     use super::*;
 
     /// Writes the real script to `$ONLY_PHIL_WORKER_OUT`; the Worker tests
-    /// (`npm run test:built` in cloudflare/hosted) load it in workerd.
+    /// (`npm test` in cloudflare/hosted, with the variable set) load it in workerd.
     #[test]
     #[ignore = "writes a file for the Worker tests"]
     fn write_script() {

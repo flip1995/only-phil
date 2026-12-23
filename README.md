@@ -440,8 +440,9 @@ ONLY_PHIL_UDP_PORT=50443 cargo run           # control panel: http://127.0.0.1:8
 ```
 
 On Linux and macOS, only-phil streams test patterns instead of windows, so you
-can try everything except capture without Windows. For live reload of the web
-pages, run `npm run dev` in `web/`.
+can try everything except capture without Windows. For live reload of the viewer and
+Wrapped pages, run `npm run dev` in `web/` (it forwards `/api` to the viewer
+port only, so the control panel needs the real one on port 8090).
 
 The hosted-mode Worker has its own tests in the Workers runtime (Miniflare):
 

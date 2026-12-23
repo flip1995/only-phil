@@ -1,4 +1,4 @@
-//! "only-phil Wrapped": a yearly look back, collected on this PC only.
+//! "only-phil Wrapped": a yearly look back, kept in only-phil's database.
 //!
 //! While anything is streamed or watched, a collector adds one JSON line per
 //! minute to the database's `wrapped_lines` (see [`Line`]); points and
@@ -38,7 +38,7 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
-/// One line of a year file. Times are Unix seconds (`ts`) plus the PC's
+/// One line of `wrapped_lines`. Times are Unix seconds (`ts`) plus the PC's
 /// offset from UTC in minutes (`tz`), so hours and evenings come out in local
 /// time even across daylight saving changes. Names are account names.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

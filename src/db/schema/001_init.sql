@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS site (
 CREATE TABLE IF NOT EXISTS accounts (
   name_key TEXT PRIMARY KEY,      -- the name, trimmed and lowercased
   username TEXT NOT NULL,
-  hash TEXT NOT NULL DEFAULT '',  -- empty: needs a new password
+  hash TEXT NOT NULL DEFAULT '',  -- empty: can't log in (a password link sets one)
   points INTEGER NOT NULL DEFAULT 0,
   blocked INTEGER NOT NULL DEFAULT 0,
   opted_out INTEGER NOT NULL DEFAULT 0,
