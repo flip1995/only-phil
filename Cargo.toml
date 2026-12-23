@@ -1,6 +1,6 @@
 [package]
 name = "only-phil"
-version = "1.4.0"
+version = "2.0.0"
 edition = "2024"
 description = "Stream windows of your PC to your friends' browsers"
 license = "MIT OR Apache-2.0"
