@@ -250,7 +250,7 @@ struct SetBlocked {
     blocked: bool,
 }
 
-/// Takes away (or gives back) buying questions.
+/// Takes away (or gives back) buying predictions.
 async fn set_user_blocked(
     State(state): State<AppState>,
     Path(name): Path<String>,
@@ -353,7 +353,7 @@ async fn cancel_prediction(State(state): State<AppState>, Path(id): Path<u64>) -
     respond(state.game.cancel(&crate::game::Actor::Phil, id))
 }
 
-/// Undoes a resolved prediction (e.g. a friend resolved their own question
+/// Undoes a resolved prediction (e.g. a friend resolved their own prediction
 /// unfairly).
 async fn refund_prediction(State(state): State<AppState>, Path(id): Path<u64>) -> Response {
     respond(state.game.refund(id))

@@ -16,9 +16,9 @@
 //! Predictions only run during streams: starting one and betting need a
 //! running stream, and when the last stream stops, betting closes (as if
 //! Phil had locked them). Ending them works any time.
-//! Trust model: a friend who bought a question resolves it themselves; Phil
+//! Trust model: a friend who bought a prediction resolves it themselves; Phil
 //! can lock, resolve, cancel or refund any prediction, and block friends from
-//! buying questions.
+//! buying predictions.
 
 pub mod accounts;
 pub mod predictions;
@@ -38,7 +38,7 @@ use crate::wrapped::{self, Line};
 use accounts::{Account, AccountsFile, Login, clean_username, fold};
 use predictions::{Bet, Payout, Prediction, Shortfall, State};
 
-/// What buying a question costs (and becomes the buyer's stake).
+/// What buying a prediction costs (and becomes the buyer's stake).
 pub const BUY_COST: u64 = 1000;
 /// Points per award.
 pub const AWARD: u64 = 100;
@@ -144,7 +144,7 @@ pub struct AccountView {
     pub points: u64,
     pub opted_out: bool,
     pub blocked: bool,
-    /// Whether "Ask a question" is possible right now.
+    /// Whether "Start a prediction" is possible right now.
     pub can_buy: bool,
     /// Why not (`None`: it is).
     pub buy_hint: Option<String>,
@@ -259,7 +259,7 @@ pub const LINK_INVALID: &str = "This link doesn't work (any more). Ask Phil for 
 /// Predictions without a stream.
 pub const NO_STREAM_START: &str = "Start a stream first.";
 pub const NO_STREAM_BET: &str = "Predictions open during streams.";
-pub const NO_STREAM_ASK: &str = "You can ask a question while Phil streams.";
+pub const NO_STREAM_ASK: &str = "You can start a prediction while Phil streams.";
 /// How long a password link works.
 pub const LINK_VALID_SECS: u64 = 7 * 24 * 3600;
 
@@ -365,7 +365,7 @@ impl Game {
             tracing::info!(locked, "no stream any more: betting closed");
         }
         drop(state);
-        // Viewer pages update "Ask a question" either way.
+        // Viewer pages update "Start a prediction" either way.
         self.changed(Vec::new(), Vec::new());
     }
 
@@ -618,7 +618,7 @@ impl Game {
             .count()
     }
 
-    /// Why this account can't buy a question now (`None`: it can).
+    /// Why this account can't buy a prediction now (`None`: it can).
     fn buy_problem(state: &GameState, account: &Account) -> Option<String> {
         if !state.streaming {
             return Some(NO_STREAM_ASK.into());
@@ -627,11 +627,11 @@ impl Game {
             return Some("Turn predictions on first.".into());
         }
         if account.blocked_from_creating {
-            return Some("Phil turned off asking questions for you.".into());
+            return Some("Phil turned off starting predictions for you.".into());
         }
         if account.points < BUY_COST {
             return Some(format!(
-                "Asking a question costs {} ★.",
+                "Starting a prediction costs {} ★.",
                 thousands(BUY_COST)
             ));
         }
@@ -642,11 +642,11 @@ impl Game {
             .iter()
             .any(|p| p.state.unresolved() && p.creator.as_deref().map(fold) == Some(key.clone()))
         {
-            return Some("Only one question at a time: wait until yours has ended.".into());
+            return Some("Only one prediction at a time: wait until yours has ended.".into());
         }
         if Self::unresolved(state) >= MAX_UNRESOLVED {
             return Some(format!(
-                "{MAX_UNRESOLVED} questions are running already: wait until one has ended."
+                "{MAX_UNRESOLVED} predictions are running already: wait until one has ended."
             ));
         }
         None
@@ -671,7 +671,7 @@ impl Game {
         }
         if Self::unresolved(&state) >= MAX_UNRESOLVED {
             return Err(format!(
-                "{MAX_UNRESOLVED} questions are running already. Resolve one first."
+                "{MAX_UNRESOLVED} predictions are running already. Resolve one first."
             ));
         }
         let id = state.predictions.next_id.max(1);
@@ -731,7 +731,7 @@ impl Game {
         tracing::info!(id, %by, "prediction started");
         let notice = Notice {
             user: None,
-            text: format!("New question from {by}: {question}"),
+            text: format!("New prediction from {by}: {question}"),
             always: false,
         };
         self.changed(vec![notice], lines);
@@ -761,7 +761,7 @@ impl Game {
             .predictions
             .iter_mut()
             .find(|p| p.id == id)
-            .ok_or("This question is gone.")?;
+            .ok_or("This prediction is gone.")?;
         if prediction.state != State::Open {
             return Err("Betting has ended.".into());
         }
@@ -814,7 +814,7 @@ impl Game {
             .predictions
             .iter_mut()
             .find(|p| p.id == id)
-            .ok_or_else(|| "No such question.".into())
+            .ok_or_else(|| "No such prediction.".into())
     }
 
     /// Ends betting.
@@ -867,7 +867,7 @@ impl Game {
         let prediction = Self::find_mut(&mut state, id)?;
         Self::allowed(actor, prediction)?;
         if !prediction.state.unresolved() {
-            return Err("This question has ended already.".into());
+            return Err("This prediction has ended already.".into());
         }
         let answer = prediction
             .answers
@@ -919,7 +919,7 @@ impl Game {
         let prediction = Self::find_mut(&mut state, id)?;
         Self::allowed(actor, prediction)?;
         if !prediction.state.unresolved() {
-            return Err("This question has ended already.".into());
+            return Err("This prediction has ended already.".into());
         }
         let payouts: Vec<Payout> = prediction
             .bets
@@ -960,7 +960,7 @@ impl Game {
         let mut state = self.state.lock().unwrap();
         let prediction = Self::find_mut(&mut state, id)?;
         if prediction.state != State::Resolved {
-            return Err("Only resolved questions can be refunded.".into());
+            return Err("Only resolved predictions can be refunded.".into());
         }
         let deltas = predictions::refund_deltas(&prediction.bets, &prediction.payouts);
         prediction.state = State::Refunded;
@@ -1051,7 +1051,7 @@ impl Game {
     /// Moves `amount` points from `from` to `to`: at least 1 (an unsigned
     /// amount, so nobody can pull points from someone else), at most the
     /// giver's balance. Returns the giver's new balance. Blocked friends may
-    /// gift too: blocking is about questions only.
+    /// gift too: blocking is about predictions only.
     pub fn gift(&self, from: &str, to: &str, amount: u64, message: &str) -> Result<u64, String> {
         if amount == 0 {
             return Err("Gift at least 1 ★.".into());
@@ -1513,7 +1513,7 @@ mod tests {
         // Nothing moved, nothing recorded.
         assert_eq!((points(&game, "Max"), points(&game, "Anna")), (100, 50));
         assert!(game.gifts().is_empty());
-        // Blocked from asking questions: may still gift.
+        // Blocked from starting predictions: may still gift.
         game.set_blocked("Max", true).unwrap();
         assert_eq!(game.gift("Max", "Anna", 100, ""), Ok(0));
     }
@@ -1729,7 +1729,7 @@ mod tests {
         let view = game.view("Max").unwrap();
         assert!(!view.can_buy);
         assert_eq!(view.buy_hint.as_deref(), Some(NO_STREAM_ASK));
-        // Starting a stream wakes the viewer pages ("Ask a question").
+        // Starting a stream wakes the viewer pages ("Start a prediction").
         let mut changed = game.subscribe();
         changed.mark_unchanged();
         game.set_streaming(true);
@@ -1737,7 +1737,7 @@ mod tests {
         assert!(game.view("Max").unwrap().can_buy);
         let id = game.create(&Actor::Phil, "Rain?", &q(), None).unwrap();
         game.bet("Max", id, 0, 100).unwrap();
-        // The last stream stops: betting closes, the question stays.
+        // The last stream stops: betting closes, the prediction stays.
         game.set_streaming(false);
         assert_eq!(game.history()[0].prediction.state, State::Locked);
         assert_eq!(game.bet("Max", id, 0, 100).unwrap_err(), NO_STREAM_BET);
@@ -1859,7 +1859,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_asker_can_cancel_their_question_others_cant() {
+    async fn the_asker_can_cancel_their_prediction_others_cant() {
         let (game, _db) = game().await;
         game.create_account("Max", "pass1").unwrap();
         game.create_account("Anna", "pass1").unwrap();
@@ -1885,7 +1885,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn buying_questions_and_limits() {
+    async fn buying_predictions_and_limits() {
         let (game, _db) = game().await;
         game.create_account("Max", "pass1").unwrap();
         game.create_account("Anna", "pass1").unwrap();
@@ -1908,7 +1908,7 @@ mod tests {
         assert!(
             buy("Max", Some(0))
                 .unwrap_err()
-                .contains("one question at a time"),
+                .contains("one prediction at a time"),
             "one at a time"
         );
         // Others can't resolve it; its buyer can.

@@ -189,8 +189,8 @@ test("account rules match the test vectors", async () => {
     assert.equal(bad.json.error, m.wrong_login);
     const good = await b.call("/api/account/login", { username: " MAX ", password: "pass1" });
     assert.equal(good.json.account.username, "Max");
-    assert.equal(good.json.account.can_buy, false, "no questions while the PC is off");
-    assert.equal(good.json.account.buy_hint, "You can ask a question while Phil streams.");
+    assert.equal(good.json.account.can_buy, false, "no predictions while the PC is off");
+    assert.equal(good.json.account.buy_hint, "You can start a prediction while Phil streams.");
 
     // The Worker's hashes are standard PBKDF2 in only-phil's format.
     const { hash } = await db.prepare("SELECT hash FROM accounts WHERE name_key = 'max'").first();

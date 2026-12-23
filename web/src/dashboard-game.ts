@@ -107,9 +107,9 @@ export function renderGame() {
     el(
       "p",
       { className: "hint" },
-      "Ask your friends a multiple-choice question. Friends with an account bet the points they earn " +
+      "Start a multiple-choice prediction for your friends. Friends with an account bet the points they earn " +
         "by watching (100 every 5 minutes); the winners share the pot by stake. Friends can also buy a " +
-        "question for 1,000 points and resolve or cancel it themselves; you can step in on any of them.",
+        "prediction for 1,000 points and resolve or cancel it themselves; you can step in on any of them.",
     ),
     createForm(),
     running,
@@ -283,7 +283,7 @@ function runningCard(p: Prediction): HTMLElement {
       el("strong", {}, p.question),
       el("span", { className: `badge ${STATE_KIND[p.state]}` }, STATE_TEXT[p.state]),
     ),
-    el("p", { className: "hint" }, `${p.creator ? `Bought by ${p.creator}` : "Your question"} · pot ${stars(p.pot)} · ${p.bets.length} ${p.bets.length === 1 ? "bet" : "bets"}`),
+    el("p", { className: "hint" }, `${p.creator ? `Bought by ${p.creator}` : "Your prediction"} · pot ${stars(p.pot)} · ${p.bets.length} ${p.bets.length === 1 ? "bet" : "bets"}`),
     pools(p),
     el("div", { className: "row" }, lock, winner, resolve, cancel),
   );
@@ -395,7 +395,7 @@ function showUsers(users: User[]) {
     el(
       "table",
       { className: "game-users" },
-      el("tr", {}, el("th", {}, "Name"), el("th", {}, "Points"), el("th", {}, "May ask"), el("th", {}, "")),
+      el("tr", {}, el("th", {}, "Name"), el("th", {}, "Points"), el("th", {}, "May predict"), el("th", {}, "")),
       ...users.map(userRow),
     ),
   );
@@ -406,7 +406,7 @@ function userRow(u: User): HTMLElement {
   const mayAsk = el("input", {
     type: "checkbox",
     checked: !u.blocked,
-    title: "Untick to stop this friend from buying questions",
+    title: "Untick to stop this friend from starting predictions",
   });
   mayAsk.addEventListener("change", () =>
     act(`/api/users/${name}/blocked`, { blocked: !mayAsk.checked }, usersStatus),

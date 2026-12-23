@@ -1,5 +1,5 @@
 // Accounts, points and predictions on the viewer page: the Account menu,
-// the prediction cards (bottom left), the "Ask a question" and "Gift points"
+// the prediction cards (bottom left), the "Start a prediction" and "Gift points"
 // dialogs and toasts.
 // The server pushes the account and the running predictions over the viewer
 // WebSocket; actions go to /api/account/… and /api/predictions/….
@@ -14,7 +14,7 @@ export type AccountView = {
   opted_out: boolean;
   blocked: boolean;
   can_buy: boolean;
-  /** Why "Ask a question" isn't possible right now. */
+  /** Why "Start a prediction" isn't possible right now. */
   buy_hint: string | null;
   buy_cost: number;
 };
@@ -68,7 +68,7 @@ export class GameUi {
   private noticesFor = "";
   private passwordAsked = false;
 
-  /** `offline`: Phil's PC is off (the hosted site): no betting, no questions. */
+  /** `offline`: Phil's PC is off (the hosted site): no betting, no new predictions. */
   constructor(private offline = false) {
     this.renderMenu();
   }
@@ -215,7 +215,7 @@ export class GameUi {
       el(
         "p",
         { className: "hint" },
-        "With an account you collect points while you watch (100 every 5 minutes), bet them on Phil's questions, and get your own Wrapped.",
+        "With an account you collect points while you watch (100 every 5 minutes), bet them on predictions, and get your own Wrapped.",
       ),
       form,
       switchMode,
@@ -241,7 +241,7 @@ export class GameUi {
         disabled: !a.can_buy,
         title: a.can_buy ? "Start your own prediction" : this.buyHint(a),
       },
-      `Ask a question (${stars(a.buy_cost)})`,
+      `Start a prediction (${stars(a.buy_cost)})`,
     );
     ask.addEventListener("click", () => {
       this.menu.open = false;
@@ -266,7 +266,7 @@ export class GameUi {
       return [
         el("div", { className: "account-points" }, el("strong", {}, stars(a.points)), el("span", { className: "hint" }, ` · ${a.username}`)),
         ...(a.needs_password ? [setPassword] : []),
-        el("p", { className: "hint" }, "Phil's PC is off: points, predictions and questions wait for the next stream."),
+        el("p", { className: "hint" }, "Phil's PC is off: points and predictions wait for the next stream."),
         gift,
         logout,
       ];
@@ -288,7 +288,7 @@ export class GameUi {
     return a.buy_hint ?? "";
   }
 
-  // ---------- Ask a question ----------
+  // ---------- Start a prediction ----------
 
   private openAskDialog(a: AccountView) {
     const question = el("input", { type: "text", maxLength: 120, placeholder: "Your question", required: true });
@@ -316,7 +316,7 @@ export class GameUi {
     const form = el(
       "form",
       { className: "dialog-box" },
-      el("h3", {}, "Ask a question"),
+      el("h3", {}, "Start a prediction"),
       el(
         "p",
         { className: "hint" },
@@ -325,7 +325,7 @@ export class GameUi {
       question,
       answers,
       more,
-      el("div", { className: "row dialog-actions" }, cancel, el("button", { className: "primary", type: "submit" }, `Ask for ${stars(a.buy_cost)}`)),
+      el("div", { className: "row dialog-actions" }, cancel, el("button", { className: "primary", type: "submit" }, `Start for ${stars(a.buy_cost)}`)),
       error,
     );
     const dialog = el("div", { className: "dialog" }, form);
@@ -502,7 +502,7 @@ export class GameUi {
       el(
         "div",
         { className: "hint prediction-meta" },
-        `${p.creator ?? "Phil"} asks · pot ${stars(p.pot)} · ${p.bettors} ${p.bettors === 1 ? "bet" : "bets"}${open ? "" : " · betting closed"}`,
+        `${p.creator ?? "Phil"}'s prediction · pot ${stars(p.pot)} · ${p.bettors} ${p.bettors === 1 ? "bet" : "bets"}${open ? "" : " · betting closed"}`,
       ),
       el("div", { className: "answers" }, ...answers),
     ];
@@ -572,7 +572,7 @@ export class GameUi {
     );
   }
 
-  /** The buyer of a question closes betting, picks the winner, or cancels it. */
+  /** The buyer of a prediction closes betting, picks the winner, or cancels it. */
   private manageRow(p: PredictionView): HTMLElement {
     const row = el("div", { className: "manage-row" });
     if (p.state === "open") {
@@ -595,7 +595,7 @@ export class GameUi {
     });
     const cancel = el("button", { className: "danger", title: "End it without a result: every bet goes back" }, "Cancel");
     cancel.addEventListener("click", () => {
-      if (!confirm("Cancel this question? Everyone gets their ★ back.")) return;
+      if (!confirm("Cancel this prediction? Everyone gets their ★ back.")) return;
       this.action(p.id, `/api/predictions/${p.id}/cancel`, {});
     });
     row.append(winner, resolve, cancel);

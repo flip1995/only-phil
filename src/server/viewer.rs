@@ -865,7 +865,7 @@ struct BuyPrediction {
     answer: usize,
 }
 
-/// A friend buys a question for [`crate::game::BUY_COST`] points.
+/// A friend buys a prediction for [`crate::game::BUY_COST`] points.
 async fn buy_prediction(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -902,7 +902,7 @@ async fn bet(
     respond(state.game.bet(&user, id, req.answer, req.amount))
 }
 
-/// The buyer ends betting on their question (Phil does it in the control panel).
+/// The buyer ends betting on their prediction (Phil does it in the control panel).
 async fn lock_prediction(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -933,7 +933,7 @@ async fn resolve_prediction(
     respond(state.game.resolve(&Actor::User(user), id, req.winner))
 }
 
-/// The buyer ends their question without a result: every stake goes back.
+/// The buyer ends their prediction without a result: every stake goes back.
 async fn cancel_prediction(
     State(state): State<AppState>,
     headers: HeaderMap,

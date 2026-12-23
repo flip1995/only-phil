@@ -13,7 +13,7 @@ pub struct Account {
     pub hash: String,
     #[serde(default)]
     pub points: u64,
-    /// Phil took away buying questions.
+    /// Phil took away buying predictions.
     #[serde(default)]
     pub blocked_from_creating: bool,
     /// Hides predictions on the viewer page (points still count).

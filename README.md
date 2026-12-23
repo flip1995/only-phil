@@ -49,12 +49,12 @@ you're still logged in, the page asks you for one. Otherwise ask Phil for a
 never sees it). The link works once, for 7 days. It also helps if you forgot
 your password.
 
-**Predictions.** Phil can ask a multiple-choice question. It shows up at the
+**Predictions.** Phil can start a multiple-choice prediction. It shows up at the
 bottom left: pick an answer and bet some of your points. When Phil picks the
 right answer, everybody who picked it shares all the points bet, by how much
-they bet. If nobody picked it, all points bet are lost. Questions only run
+they bet. If nobody picked it, all points bet are lost. Predictions only run
 during streams: betting closes when the last stream ends. For 1,000 ★ you
-can **Ask a question** yourself: the 1,000 ★ become your bet on your own answer,
+can **Start a prediction** yourself: the 1,000 ★ become your bet on your own answer,
 and you close betting and pick the winner, or cancel it (every bet goes
 back, yours too). Don't want them? Untick **Show
 predictions** in the Account menu; you still collect points.
@@ -206,16 +206,16 @@ if that's too much.
 
 Friends can create accounts on the viewer page and collect points while they
 watch. Under **Predictions** in the control panel you start a multiple-choice
-question (2 to 6 answers), close betting, and pick the winning answer; the
+prediction (2 to 6 answers), close betting, and pick the winning answer; the
 winners share the pot by stake. **Cancel** gives everybody their points back.
-At most 3 questions run at once. Questions need a running stream: without one,
+At most 3 predictions run at once. Predictions need a running stream: without one,
 **Start prediction** is off, and when the last stream stops, betting closes on
-every open question (you can still resolve or cancel them any time).
+every open prediction (you can still resolve or cancel them any time).
 
-Friends can also buy a question for 1,000 ★ and resolve or cancel it themselves. If
-someone abuses that, **Refund** under **History** undoes a resolved question
+Friends can also buy a prediction for 1,000 ★ and resolve or cancel it themselves. If
+someone abuses that, **Refund** under **History** undoes a resolved prediction
 (stakes back, winnings taken back, never below 0), and under **Users** you can
-untick **May ask** for them or delete the account. **Password link** makes a
+untick **May predict** for them or delete the account. **Password link** makes a
 one-time link (7 days) for a friend who needs a new password (accounts from
 1.x, or a forgotten password): send it to them, they set the password
 themselves. You never see or set friends' passwords.
@@ -224,7 +224,7 @@ below 0); they get a notice. **Gifts** lists every gift between friends and
 every **Give** (as "Dashboard"); if a gift looks like abuse (e.g. points
 farmed on a second account), take them back with **Give** and a minus.
 
-Everything (accounts, points, every question and gift, logins, Wrapped) is in
+Everything (accounts, points, every prediction and gift, logins, Wrapped) is in
 one SQLite file, `%LOCALAPPDATA%\only-phil\only-phil.sqlite` (passwords and
 login cookies only as hashes), or in Cloudflare D1 with
 [hosting](#optional-hosting-on-cloudflare-pc-can-be-off).
@@ -333,7 +333,7 @@ through. While it's off, the site still lets friends:
 - log in with the viewer password, create an account or log in to it,
   set a new password (prompt or password link);
 - gift points (the friend gets a notice on their next visit);
-- see their points, the open questions (no betting) and Wrapped.
+- see their points, the open predictions (no betting) and Wrapped.
 
 **Set up** (Cloudflare Tunnel; about 5 minutes):
 

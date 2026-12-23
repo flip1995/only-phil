@@ -255,7 +255,7 @@ function view(a) {
     blocked: !!a.blocked,
     // Predictions only run during streams.
     can_buy: false,
-    buy_hint: "You can ask a question while Phil streams.",
+    buy_hint: "You can start a prediction while Phil streams.",
     buy_cost: BUY_COST,
   };
 }
