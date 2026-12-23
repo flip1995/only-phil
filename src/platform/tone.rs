@@ -16,7 +16,6 @@ const CHANNELS: usize = 2;
 const FRAME: usize = (SAMPLE_RATE / 50) as usize;
 
 /// Plays a quiet tone at `frequency` Hz, beeping once per second.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn spawn(
     frequency: f32,
     sink: MediaSink,

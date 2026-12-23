@@ -37,12 +37,12 @@ pub struct Login {
 /// The accounts and their logins.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct AccountsFile {
+pub struct Accounts {
     pub accounts: Vec<Account>,
     pub logins: Vec<Login>,
 }
 
-impl AccountsFile {
+impl Accounts {
     pub fn find(&self, username: &str) -> Option<&Account> {
         let key = fold(username);
         self.accounts.iter().find(|a| fold(&a.username) == key)
@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn names_compare_without_case() {
-        let file = AccountsFile {
+        let file = Accounts {
             accounts: vec![Account {
                 username: "Max".into(),
                 hash: String::new(),

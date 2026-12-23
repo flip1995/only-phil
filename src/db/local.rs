@@ -100,11 +100,6 @@ impl Local {
         )
     }
 
-    #[cfg(test)]
-    pub fn memory() -> Self {
-        unimplemented!("tests need the `sqlite` feature")
-    }
-
     pub async fn batch(&self, _stmts: Vec<Stmt>) -> Result<Vec<Vec<Row>>, DbError> {
         Err(DbError::Sql("no SQLite in this build".into()))
     }

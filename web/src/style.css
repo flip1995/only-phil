@@ -165,10 +165,6 @@ select:focus {
   margin-right: 12px;
 }
 
-.toolbar .spacer {
-  flex: 1;
-}
-
 .toolbar .label {
   color: var(--muted);
   font-size: 0.9em;

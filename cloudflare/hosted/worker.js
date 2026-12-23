@@ -24,7 +24,6 @@ const MAX_NAME = 24;
 const MAX_GIFT_MESSAGE = 60;
 const BUY_COST = 1000;
 const PBKDF2_ROUNDS = 100000;
-const LINK_VALID_SECS = 7 * 24 * 3600;
 
 const MESSAGES = {
   offline: "Phil's PC is off. This works again when it's on.",

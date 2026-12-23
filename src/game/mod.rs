@@ -34,7 +34,7 @@ use crate::db::Db;
 use crate::db::store::{self, Snapshot, StoredNotice};
 use crate::sql;
 use crate::wrapped::{self, Line};
-use accounts::{Account, AccountsFile, Login, clean_username, fold};
+use accounts::{Account, Accounts, Login, clean_username, fold};
 use predictions::{Bet, Payout, Prediction, Shortfall, State};
 
 /// What buying a prediction costs (and becomes the buyer's stake).
@@ -121,7 +121,7 @@ pub struct Gift {
 /// Every gift ever, oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct GiftsFile {
+pub struct Gifts {
     pub gifts: Vec<Gift>,
 }
 
@@ -203,7 +203,7 @@ pub struct AdminPrediction {
 /// Every prediction ever, for the history.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct PredictionsFile {
+pub struct Predictions {
     pub next_id: u64,
     pub predictions: Vec<Prediction>,
 }
@@ -211,16 +211,16 @@ pub struct PredictionsFile {
 /// What the database has, to turn changes into SQL (see [`crate::db::store`]).
 #[derive(Default)]
 struct Shadow {
-    accounts: AccountsFile,
-    predictions: PredictionsFile,
-    gifts: GiftsFile,
+    accounts: Accounts,
+    predictions: Predictions,
+    gifts: Gifts,
 }
 
 #[derive(Default)]
 struct GameState {
-    accounts: AccountsFile,
-    predictions: PredictionsFile,
-    gifts: GiftsFile,
+    accounts: Accounts,
+    predictions: Predictions,
+    gifts: Gifts,
     /// Notices for friends who weren't online (from the Worker).
     notices: Vec<StoredNotice>,
     shadow: Shadow,

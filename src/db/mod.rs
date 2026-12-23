@@ -138,7 +138,7 @@ impl Db {
     }
 
     /// A private in-memory database (tests).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sqlite"))]
     pub fn memory() -> Arc<Self> {
         Self::with(Backend::Local(local::Local::memory()), None)
     }

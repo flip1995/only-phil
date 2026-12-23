@@ -17,6 +17,8 @@ use crate::media::MediaSink;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod convert;
 pub mod stream_profile;
+// The test patterns' sound; they don't exist on Windows.
+#[cfg(not(windows))]
 mod tone;
 
 #[cfg(not(windows))]
@@ -406,7 +408,6 @@ pub fn run_subcommand(args: &[String]) -> Option<i32> {
     }
 }
 
-/// A file to write logs to, on platforms without a visible console.
 /// Shows a crash message to the user (Windows: a message box, since release
 /// builds have no console). Elsewhere the log on stderr is enough.
 pub fn show_crash(message: &str) {
@@ -431,6 +432,7 @@ pub fn install_crash_logger() {
     windows::install_crash_logger();
 }
 
+/// A file to write logs to, on platforms without a visible console.
 pub fn log_file() -> Option<std::fs::File> {
     #[cfg(windows)]
     {

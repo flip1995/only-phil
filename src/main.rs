@@ -191,7 +191,6 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("failed to listen on {control_addr}"))?;
 
-    tracing::info!("only-phil {}", env!("CARGO_PKG_VERSION"));
     tracing::info!("viewer page:   http://{viewer_addr}");
     tracing::info!("control panel: http://{control_addr}");
     let autostarted = args.iter().any(|a| a == platform::AUTOSTART_ARG);

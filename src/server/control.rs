@@ -269,7 +269,6 @@ async fn password_link(State(state): State<AppState>, Path(name): Path<String>) 
             Json(json!({
                 "link": site.map(|s| format!("{s}{path}")),
                 "path": path,
-                "valid_days": crate::game::LINK_VALID_SECS / 86_400,
             }))
             .into_response()
         }
@@ -303,7 +302,6 @@ async fn delete_user(State(state): State<AppState>, Path(name): Path<String>) ->
 async fn predictions(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(json!({
         "predictions": state.game.history(),
-        "max_running": crate::game::MAX_UNRESOLVED,
         // Predictions run during streams only.
         "streaming": state.game.streaming(),
     }))

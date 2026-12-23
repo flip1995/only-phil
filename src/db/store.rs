@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 
 use super::{Db, DbError, Row, Stmt, int, text, uint};
-use crate::game::accounts::{Account, AccountsFile, Login, fold};
+use crate::game::accounts::{Account, Accounts, Login, fold};
 use crate::game::predictions::Prediction;
-use crate::game::{Gift, GiftsFile, PredictionsFile};
+use crate::game::{Gift, Gifts, Predictions};
 use crate::sql;
 
 /// A notice waiting for a friend who wasn't online (written by the Worker).
@@ -26,9 +26,9 @@ pub struct StoredNotice {
 /// Everything the app keeps in memory.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
-    pub accounts: AccountsFile,
-    pub predictions: PredictionsFile,
-    pub gifts: GiftsFile,
+    pub accounts: Accounts,
+    pub predictions: Predictions,
+    pub gifts: Gifts,
     pub notices: Vec<StoredNotice>,
     /// Viewer logins: token hash → last use (Unix seconds).
     pub sessions: HashMap<String, u64>,
@@ -97,12 +97,12 @@ pub async fn load(db: &Db) -> Result<Snapshot, DbError> {
         .unwrap_or(1)
         .max(predictions.iter().map(|p| p.id + 1).max().unwrap_or(1));
     Ok(Snapshot {
-        accounts: AccountsFile { accounts, logins },
-        predictions: PredictionsFile {
+        accounts: Accounts { accounts, logins },
+        predictions: Predictions {
             next_id,
             predictions,
         },
-        gifts: GiftsFile { gifts },
+        gifts: Gifts { gifts },
         notices,
         sessions,
         site,
@@ -125,7 +125,7 @@ fn flag(b: bool) -> u8 {
 }
 
 /// SQL that turns `old` into `new` (accounts and their logins).
-pub fn diff_accounts(old: &AccountsFile, new: &AccountsFile) -> Vec<Stmt> {
+pub fn diff_accounts(old: &Accounts, new: &Accounts) -> Vec<Stmt> {
     let mut out = Vec::new();
     for a in &new.accounts {
         let key = fold(&a.username);
@@ -212,7 +212,7 @@ pub fn set_site(key: &str, value: impl ToString) -> Stmt {
     )
 }
 
-pub fn diff_predictions(old: &PredictionsFile, new: &PredictionsFile) -> Vec<Stmt> {
+pub fn diff_predictions(old: &Predictions, new: &Predictions) -> Vec<Stmt> {
     let before: HashMap<u64, &Prediction> = old.predictions.iter().map(|p| (p.id, p)).collect();
     let mut out: Vec<Stmt> = new
         .predictions
@@ -234,7 +234,7 @@ pub fn diff_predictions(old: &PredictionsFile, new: &PredictionsFile) -> Vec<Stm
 }
 
 /// Gifts are only ever added.
-pub fn diff_gifts(old: &GiftsFile, new: &GiftsFile) -> Vec<Stmt> {
+pub fn diff_gifts(old: &Gifts, new: &Gifts) -> Vec<Stmt> {
     new.gifts
         .iter()
         .skip(old.gifts.len())
@@ -434,8 +434,8 @@ mod tests {
     #[tokio::test]
     async fn diffs_round_trip_through_sql() {
         let db = db().await;
-        let empty = AccountsFile::default();
-        let mut next = AccountsFile {
+        let empty = Accounts::default();
+        let mut next = Accounts {
             accounts: vec![account("Max", 100), account("Anna", 0)],
             logins: vec![Login {
                 token: "t1".into(),
@@ -468,11 +468,11 @@ mod tests {
     #[tokio::test]
     async fn point_deltas_add_up_and_never_go_negative() {
         let db = db().await;
-        let one = AccountsFile {
+        let one = Accounts {
             accounts: vec![account("Max", 100)],
             logins: vec![],
         };
-        db.push(diff_accounts(&AccountsFile::default(), &one));
+        db.push(diff_accounts(&Accounts::default(), &one));
         // Meanwhile somebody else (the Worker) took 80.
         db.push(vec![sql!(
             "UPDATE accounts SET points = points - 80 WHERE name_key = 'max'"
@@ -503,7 +503,7 @@ mod tests {
         db.push(diff_sessions(&b, &HashMap::new()));
         assert!(load(&db).await.unwrap().sessions.is_empty());
 
-        let p = PredictionsFile {
+        let p = Predictions {
             next_id: 8,
             predictions: vec![Prediction {
                 id: 7,
@@ -519,8 +519,8 @@ mod tests {
                 ended: None,
             }],
         };
-        db.push(diff_predictions(&PredictionsFile::default(), &p));
-        let g = GiftsFile {
+        db.push(diff_predictions(&Predictions::default(), &p));
+        let g = Gifts {
             gifts: vec![Gift {
                 from: "Max".into(),
                 to: "Anna".into(),
@@ -531,7 +531,7 @@ mod tests {
                 taken: false,
             }],
         };
-        db.push(diff_gifts(&GiftsFile::default(), &g));
+        db.push(diff_gifts(&Gifts::default(), &g));
         let snap = load(&db).await.unwrap();
         assert_eq!(snap.predictions, p);
         assert_eq!(snap.gifts, g);
@@ -541,11 +541,11 @@ mod tests {
     async fn copy_all_replaces_the_target() {
         let a = db().await;
         let b = db().await;
-        let accounts = AccountsFile {
+        let accounts = Accounts {
             accounts: vec![account("Max", 7)],
             logins: vec![],
         };
-        a.push(diff_accounts(&AccountsFile::default(), &accounts));
+        a.push(diff_accounts(&Accounts::default(), &accounts));
         a.push(vec![set_site("tz", 60), set_site("active", 1)]);
         let lines: Vec<Stmt> = (0..3000)
             .map(|i| {

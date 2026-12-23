@@ -229,7 +229,7 @@ fn top_label(labels: &HashMap<String, f64>) -> Option<String> {
 }
 
 /// Sums up a year. Lines may come in any order of kinds but in time order.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn summarize(year: i32, lines: impl IntoIterator<Item = Line>) -> Summary {
     summarize_for(year, lines, None).0
 }

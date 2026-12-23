@@ -82,7 +82,6 @@ pub struct Tunnel {
 fn asset() -> anyhow::Result<(&'static str, &'static str)> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Ok(("cloudflared-windows-amd64.exe", "cloudflared.exe")),
-        ("windows", "x86") => Ok(("cloudflared-windows-386.exe", "cloudflared.exe")),
         ("linux", "x86_64") => Ok(("cloudflared-linux-amd64", "cloudflared")),
         ("linux", "aarch64") => Ok(("cloudflared-linux-arm64", "cloudflared")),
         (os, arch) => anyhow::bail!("no cloudflared download for {os}/{arch}"),
