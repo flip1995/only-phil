@@ -413,6 +413,7 @@ async function addStream(button: HTMLButtonElement) {
   try {
     await api("POST", "/api/streams", { source: spec, name });
     urlInput.value = "";
+    loadGame();
     await loadStreams();
     await loadSources();
   } catch (err) {
@@ -463,8 +464,15 @@ function askStreamName(sourceTitle: string): Promise<string | null> {
       if (e.key === "Escape") done(null);
     };
     cancel.addEventListener("click", () => done(null));
+    // Close on a click on the backdrop, but only if the press started there:
+    // picking a name that hangs below the box hides the list on mousedown,
+    // so the mouseup (and the click) land on the backdrop.
+    let pressedBackdrop = false;
+    dialog.addEventListener("mousedown", (e) => {
+      pressedBackdrop = e.target === dialog;
+    });
     dialog.addEventListener("click", (e) => {
-      if (e.target === dialog) done(null);
+      if (e.target === dialog && pressedBackdrop) done(null);
     });
     document.addEventListener("keydown", onKey);
     form.addEventListener("submit", (e) => {
@@ -743,8 +751,8 @@ async function loadStreams() {
     online: (string | null)[];
     names: string[];
   }>("GET", "/api/streams");
-  // Earlier stream names, offered by every name field.
-  knownNames = usedNames;
+  // Earlier stream names, offered by every name field (A–Z).
+  knownNames = [...usedNames].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
   const count = online.length === 1 ? "1 friend" : `${online.length} friends`;
   onlineText.textContent = ` · ${count} online${online.length ? `: ${names(online)}` : ""}`;
   showViewerCounts(streams);
@@ -813,6 +821,7 @@ function streamRow(stream: Stream) {
   const remove = el("button", { className: "danger" }, "Stop");
   remove.addEventListener("click", async () => {
     await api("DELETE", `/api/streams/${stream.id}`);
+    loadGame();
     await loadStreams();
   });
   const watching = el("small", {
@@ -842,7 +851,7 @@ function streamRow(stream: Stream) {
 }
 
 /** The stream's name on the viewers' tabs. Empty: the window title. */
-/** The names given to streams before (newest first), for the name fields. */
+/** The names given to streams before (A–Z), for the name fields. */
 let knownNames: string[] = [];
 
 /**

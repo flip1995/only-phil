@@ -350,7 +350,7 @@ async fn resolve_prediction(
 }
 
 async fn cancel_prediction(State(state): State<AppState>, Path(id): Path<u64>) -> Response {
-    respond(state.game.cancel(id))
+    respond(state.game.cancel(&crate::game::Actor::Phil, id))
 }
 
 /// Undoes a resolved prediction (e.g. a friend resolved their own question

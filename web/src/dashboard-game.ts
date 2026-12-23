@@ -94,7 +94,7 @@ const startHint = el("small", { className: "hint" });
 function showStreaming(streaming: boolean) {
   startButton.disabled = !streaming;
   startButton.title = streaming ? "" : "Start a stream first";
-  startHint.textContent = streaming ? "" : "Start a stream first. Betting closes when the last stream stops.";
+  startHint.textContent = streaming ? "Betting closes when the last stream stops." : "Start a stream first.";
 }
 let shownPredictions = "";
 let shownUsers = "";
@@ -109,7 +109,7 @@ export function renderGame() {
       { className: "hint" },
       "Ask your friends a multiple-choice question. Friends with an account bet the points they earn " +
         "by watching (100 every 5 minutes); the winners share the pot by stake. Friends can also buy a " +
-        "question for 1,000 points and resolve it themselves; you can step in on any of them.",
+        "question for 1,000 points and resolve or cancel it themselves; you can step in on any of them.",
     ),
     createForm(),
     running,

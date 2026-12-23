@@ -14,6 +14,8 @@ export type AccountView = {
   opted_out: boolean;
   blocked: boolean;
   can_buy: boolean;
+  /** Why "Ask a question" isn't possible right now. */
+  buy_hint: string | null;
   buy_cost: number;
 };
 
@@ -283,9 +285,7 @@ export class GameUi {
   }
 
   private buyHint(a: AccountView): string {
-    if (a.blocked) return "Phil turned off asking questions for you.";
-    if (a.points < a.buy_cost) return `Asking a question costs ${stars(a.buy_cost)}.`;
-    return "Wait until your running question (or one of the others) has ended.";
+    return a.buy_hint ?? "";
   }
 
   // ---------- Ask a question ----------
@@ -572,7 +572,7 @@ export class GameUi {
     );
   }
 
-  /** The buyer of a question closes betting and picks the winner. */
+  /** The buyer of a question closes betting, picks the winner, or cancels it. */
   private manageRow(p: PredictionView): HTMLElement {
     const row = el("div", { className: "manage-row" });
     if (p.state === "open") {
@@ -593,7 +593,12 @@ export class GameUi {
       if (!confirm(`"${text}" won? The pot goes to everyone who picked it.`)) return;
       this.action(p.id, `/api/predictions/${p.id}/resolve`, { winner: Number(winner.value) });
     });
-    row.append(winner, resolve);
+    const cancel = el("button", { className: "danger", title: "End it without a result: every bet goes back" }, "Cancel");
+    cancel.addEventListener("click", () => {
+      if (!confirm("Cancel this question? Everyone gets their ★ back.")) return;
+      this.action(p.id, `/api/predictions/${p.id}/cancel`, {});
+    });
+    row.append(winner, resolve, cancel);
     return row;
   }
 

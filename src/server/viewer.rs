@@ -50,6 +50,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/predictions/{id}/bet", post(bet))
         .route("/api/predictions/{id}/lock", post(lock_prediction))
         .route("/api/predictions/{id}/resolve", post(resolve_prediction))
+        .route("/api/predictions/{id}/cancel", post(cancel_prediction))
         .fallback(static_file)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -930,6 +931,19 @@ async fn resolve_prediction(
         Err(response) => return response,
     };
     respond(state.game.resolve(&Actor::User(user), id, req.winner))
+}
+
+/// The buyer ends their question without a result: every stake goes back.
+async fn cancel_prediction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+) -> Response {
+    let user = match require_account(&state, &headers) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    respond(state.game.cancel(&Actor::User(user), id))
 }
 
 /// Tells the viewer which streams are paused (e.g. a minimized window), so the

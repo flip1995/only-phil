@@ -154,8 +154,8 @@ leftover goes to the biggest winning stake (earliest bet on a tie). Nobody on
 the winner: every stake is lost. Cancel: every stake goes back. Refund (Phil, resolved only,
 once) gives each account `stake − payout`, never taking a balance below 0; what
 couldn't be taken back is recorded with the prediction. Trust model: a friend
-who bought a question (1,000 points, which become their stake) locks and
-resolves it themselves; Phil can lock, resolve, cancel or refund any
+who bought a question (1,000 points, which become their stake) locks,
+resolves or cancels it themselves; Phil can lock, resolve, cancel or refund any
 prediction and block friends from buying. Predictions need a running stream:
 starting one and betting are refused without one, and when the last stream
 stops, every open prediction is locked (as if Phil had locked it); resolving,

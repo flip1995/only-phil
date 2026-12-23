@@ -57,6 +57,11 @@ button.primary {
   font-weight: 600;
 }
 
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 button.danger:hover {
   border-color: var(--danger);
   color: var(--danger);
@@ -379,9 +384,17 @@ button.link {
   padding: 6px 8px;
 }
 
+.manage-row {
+  flex-wrap: wrap;
+}
+
+.manage-row button {
+  padding: 6px 8px;
+}
+
 .manage-row select {
   flex: 1;
-  min-width: 0;
+  min-width: 90px;
 }
 
 .prediction .error:empty {

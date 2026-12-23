@@ -55,7 +55,8 @@ right answer, everybody who picked it shares all the points bet, by how much
 they bet. If nobody picked it, all points bet are lost. Questions only run
 during streams: betting closes when the last stream ends. For 1,000 ★ you
 can **Ask a question** yourself: the 1,000 ★ become your bet on your own answer,
-and you close betting and pick the winner. Don't want them? Untick **Show
+and you close betting and pick the winner, or cancel it (every bet goes
+back, yours too). Don't want them? Untick **Show
 predictions** in the Account menu; you still collect points.
 
 **Gifts.** In the Account menu, **Gift points** sends some of your points to
@@ -211,7 +212,7 @@ At most 3 questions run at once. Questions need a running stream: without one,
 **Start prediction** is off, and when the last stream stops, betting closes on
 every open question (you can still resolve or cancel them any time).
 
-Friends can also buy a question for 1,000 ★ and resolve it themselves. If
+Friends can also buy a question for 1,000 ★ and resolve or cancel it themselves. If
 someone abuses that, **Refund** under **History** undoes a resolved question
 (stakes back, winnings taken back, never below 0), and under **Users** you can
 untick **May ask** for them or delete the account. **Password link** makes a

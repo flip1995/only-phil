@@ -61,6 +61,19 @@ pub fn award_interval_secs() -> u64 {
         .unwrap_or(300)
 }
 
+/// `1000` → `1,000`, as the pages show points.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn now() -> u64 {
     crate::net::date::unix_now()
 }
@@ -133,6 +146,8 @@ pub struct AccountView {
     pub blocked: bool,
     /// Whether "Ask a question" is possible right now.
     pub can_buy: bool,
+    /// Why not (`None`: it is).
+    pub buy_hint: Option<String>,
     pub buy_cost: u64,
 }
 
@@ -244,6 +259,7 @@ pub const LINK_INVALID: &str = "This link doesn't work (any more). Ask Phil for 
 /// Predictions without a stream.
 pub const NO_STREAM_START: &str = "Start a stream first.";
 pub const NO_STREAM_BET: &str = "Predictions open during streams.";
+pub const NO_STREAM_ASK: &str = "You can ask a question while Phil streams.";
 /// How long a password link works.
 pub const LINK_VALID_SECS: u64 = 7 * 24 * 3600;
 
@@ -335,22 +351,21 @@ impl Game {
             return;
         }
         state.streaming = streaming;
-        if streaming {
-            return;
-        }
         let mut locked = 0;
-        for p in &mut state.predictions.predictions {
-            if p.state == State::Open {
-                p.state = State::Locked;
-                locked += 1;
+        if !streaming {
+            for p in &mut state.predictions.predictions {
+                if p.state == State::Open {
+                    p.state = State::Locked;
+                    locked += 1;
+                }
             }
         }
-        if locked == 0 {
-            return;
+        if locked > 0 {
+            self.save_predictions(&mut state);
+            tracing::info!(locked, "no stream any more: betting closed");
         }
-        self.save_predictions(&mut state);
         drop(state);
-        tracing::info!(locked, "no stream any more: betting closed");
+        // Viewer pages update "Ask a question" either way.
         self.changed(Vec::new(), Vec::new());
     }
 
@@ -527,13 +542,15 @@ impl Game {
     pub fn view(&self, username: &str) -> Option<AccountView> {
         let state = self.state.lock().unwrap();
         let account = state.accounts.find(username)?;
+        let buy_hint = Self::buy_problem(&state, account);
         Some(AccountView {
             username: account.username.clone(),
             needs_password: account.hash.is_empty(),
             points: account.points,
             opted_out: account.opted_out,
             blocked: account.blocked_from_creating,
-            can_buy: Self::buy_problem(&state, account).is_none(),
+            can_buy: buy_hint.is_none(),
+            buy_hint,
             buy_cost: BUY_COST,
         })
     }
@@ -604,7 +621,7 @@ impl Game {
     /// Why this account can't buy a question now (`None`: it can).
     fn buy_problem(state: &GameState, account: &Account) -> Option<String> {
         if !state.streaming {
-            return Some(NO_STREAM_BET.into());
+            return Some(NO_STREAM_ASK.into());
         }
         if account.opted_out {
             return Some("Turn predictions on first.".into());
@@ -613,7 +630,10 @@ impl Game {
             return Some("Phil turned off asking questions for you.".into());
         }
         if account.points < BUY_COST {
-            return Some(format!("A question costs {BUY_COST} ★."));
+            return Some(format!(
+                "Asking a question costs {} ★.",
+                thousands(BUY_COST)
+            ));
         }
         let key = fold(&account.username);
         if state
@@ -622,11 +642,11 @@ impl Game {
             .iter()
             .any(|p| p.state.unresolved() && p.creator.as_deref().map(fold) == Some(key.clone()))
         {
-            return Some("Resolve your running question first.".into());
+            return Some("Only one question at a time: wait until yours has ended.".into());
         }
         if Self::unresolved(state) >= MAX_UNRESOLVED {
             return Some(format!(
-                "{MAX_UNRESOLVED} questions are running already. Wait for one to end."
+                "{MAX_UNRESOLVED} questions are running already: wait until one has ended."
             ));
         }
         None
@@ -646,7 +666,7 @@ impl Game {
         if !state.streaming {
             return Err(match actor {
                 Actor::Phil => NO_STREAM_START.into(),
-                Actor::User(_) => NO_STREAM_BET.into(),
+                Actor::User(_) => NO_STREAM_ASK.into(),
             });
         }
         if Self::unresolved(&state) >= MAX_UNRESOLVED {
@@ -891,10 +911,13 @@ impl Game {
         Ok(())
     }
 
-    /// Ends a prediction without a result: every stake goes back. Phil only.
-    pub fn cancel(&self, id: u64) -> Result<(), String> {
+    /// Ends a prediction without a result: every stake goes back (the
+    /// buyer's too). Phil, or the friend who asked it; with or without a
+    /// stream.
+    pub fn cancel(&self, actor: &Actor, id: u64) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
         let prediction = Self::find_mut(&mut state, id)?;
+        Self::allowed(actor, prediction)?;
         if !prediction.state.unresolved() {
             return Err("This question has ended already.".into());
         }
@@ -1701,10 +1724,17 @@ mod tests {
         assert_eq!(
             game.create(&Actor::User("Max".into()), "Rain?", &q(), Some(0))
                 .unwrap_err(),
-            NO_STREAM_BET
+            NO_STREAM_ASK
         );
-        assert!(!game.view("Max").unwrap().can_buy);
+        let view = game.view("Max").unwrap();
+        assert!(!view.can_buy);
+        assert_eq!(view.buy_hint.as_deref(), Some(NO_STREAM_ASK));
+        // Starting a stream wakes the viewer pages ("Ask a question").
+        let mut changed = game.subscribe();
+        changed.mark_unchanged();
         game.set_streaming(true);
+        assert!(changed.has_changed().unwrap());
+        assert!(game.view("Max").unwrap().can_buy);
         let id = game.create(&Actor::Phil, "Rain?", &q(), None).unwrap();
         game.bet("Max", id, 0, 100).unwrap();
         // The last stream stops: betting closes, the question stays.
@@ -1814,10 +1844,44 @@ mod tests {
         game.resolve(&Actor::Phil, a, 1).unwrap();
         assert_eq!(points(&game, "Max"), 200);
         // Cancelled: the 100 come back.
-        game.cancel(b).unwrap();
+        game.cancel(&Actor::Phil, b).unwrap();
         assert_eq!(points(&game, "Max"), 300);
-        assert!(game.cancel(b).is_err());
+        assert!(game.cancel(&Actor::Phil, b).is_err());
         assert!(game.refund(b).is_err(), "cancelled: nothing to undo");
+    }
+
+    #[test]
+    fn thousands_separators() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1000), "1,000");
+        assert_eq!(thousands(1234567), "1,234,567");
+    }
+
+    #[tokio::test]
+    async fn the_asker_can_cancel_their_question_others_cant() {
+        let (game, _db) = game().await;
+        game.create_account("Max", "pass1").unwrap();
+        game.create_account("Anna", "pass1").unwrap();
+        give(&game, "Max", 1500);
+        give(&game, "Anna", 800);
+        let q = answers(&["Yes", "No"]);
+        let id = game
+            .create(&Actor::User("Max".into()), "Rain?", &q, Some(0))
+            .unwrap();
+        game.bet("Anna", id, 1, 300).unwrap();
+        assert!(
+            game.cancel(&Actor::User("Anna".into()), id)
+                .unwrap_err()
+                .contains("Only the friend who asked")
+        );
+        // Without a stream too; every stake goes back, the buyer's 1,000 ★ included.
+        game.set_streaming(false);
+        game.cancel(&Actor::User("max".into()), id).unwrap();
+        assert_eq!(points(&game, "Max"), 1500);
+        assert_eq!(points(&game, "Anna"), 800);
+        assert_eq!(game.history()[0].prediction.state, State::Cancelled);
+        assert!(game.cancel(&Actor::User("Max".into()), id).is_err(), "once");
     }
 
     #[tokio::test]
@@ -1842,7 +1906,9 @@ mod tests {
         );
         assert!(game.views_for("Max")[0].manage);
         assert!(
-            buy("Max", Some(0)).unwrap_err().contains("running"),
+            buy("Max", Some(0))
+                .unwrap_err()
+                .contains("one question at a time"),
             "one at a time"
         );
         // Others can't resolve it; its buyer can.
@@ -1873,7 +1939,7 @@ mod tests {
             let id = game
                 .create(&Actor::Phil, &format!("Q{i}?"), &answers(&["a", "b"]), None)
                 .unwrap();
-            game.cancel(id).unwrap();
+            game.cancel(&Actor::Phil, id).unwrap();
         }
         drop(game);
         let game = reopen(&db).await;
