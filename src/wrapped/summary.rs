@@ -63,6 +63,26 @@ pub struct Summary {
     pub first: Option<String>,
     pub last: Option<String>,
     pub unexpected_exits: u32,
+    /// Who gifted friends the most points.
+    pub most_generous: Option<Generous>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Generous {
+    pub name: String,
+    /// Points gifted in total, in how many gifts.
+    pub total: u64,
+    pub count: u32,
+    /// Who got the most from them.
+    pub top_recipient: Option<String>,
+}
+
+/// Gifts by one giver: total, count, points per recipient.
+#[derive(Default)]
+struct GiverAcc {
+    total: u64,
+    count: u32,
+    to: HashMap<String, u64>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -127,6 +147,9 @@ pub struct You {
     pub boldest_bet: Option<Pick>,
     /// Points won minus points lost on predictions.
     pub net: i64,
+    /// Points gifted to friends, and received from them.
+    pub gifted: u64,
+    pub received: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -224,6 +247,8 @@ struct YouAcc {
     bet_ids: BTreeSet<u64>,
     /// Per prediction: question, staked, got back (the last line wins).
     preds: BTreeMap<u64, (String, u64, u64)>,
+    gifted: u64,
+    received: u64,
 }
 
 /// [`summarize`], plus `user`'s own year if they have any data in it.
@@ -249,6 +274,7 @@ pub fn summarize_for(
     let mut session: Option<SessionAcc> = None;
     let mut longest: Option<Session> = None;
     let mut latest: Option<Late> = None;
+    let mut givers: HashMap<String, GiverAcc> = HashMap::new();
 
     let close = |s: SessionAcc, longest: &mut Option<Session>, latest: &mut Option<Late>| {
         let late = lateness(s.end.0, s.end.1);
@@ -274,6 +300,18 @@ pub fn summarize_for(
         else {
             match line {
                 Line::Exit { .. } => out.unexpected_exits += 1,
+                Line::Gift { from, to, n, .. } => {
+                    if Some(from.as_str()) == user {
+                        you.gifted += n;
+                    }
+                    if Some(to.as_str()) == user {
+                        you.received += n;
+                    }
+                    let giver = givers.entry(from).or_default();
+                    giver.total += n;
+                    giver.count += 1;
+                    *giver.to.entry(to).or_default() += n;
+                }
                 Line::Pts { user: u, n, .. } if Some(u.as_str()) == user => you.points += n,
                 Line::Bet { user: u, id, .. } if Some(u.as_str()) == user => {
                     you.bet_ids.insert(id);
@@ -499,13 +537,31 @@ pub fn summarize_for(
     out.relay_hours = round1(out.relay_hours);
     out.relay_evenings = relay_evenings.len() as u32;
     out.gb_direct = (bytes as f64 / 1e9 * 100.0).round() / 100.0;
+    out.most_generous = givers
+        .into_iter()
+        .max_by(|a, b| a.1.total.cmp(&b.1.total).then_with(|| b.0.cmp(&a.0)))
+        .map(|(name, g)| Generous {
+            name,
+            total: g.total,
+            count: g.count,
+            top_recipient: g
+                .to
+                .into_iter()
+                .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+                .map(|(n, _)| n),
+        });
     let you = user.and_then(|me| finish_you(me, you, &out));
     (out, you)
 }
 
 /// The friend's own numbers, if they watched or played this year.
 fn finish_you(me: &str, mut acc: YouAcc, out: &Summary) -> Option<You> {
-    if acc.secs == 0.0 && acc.points == 0 && acc.bet_ids.is_empty() {
+    if acc.secs == 0.0
+        && acc.points == 0
+        && acc.bet_ids.is_empty()
+        && acc.gifted == 0
+        && acc.received == 0
+    {
         return None;
     }
     if let Some(done) = acc.session.take() {
@@ -562,6 +618,8 @@ fn finish_you(me: &str, mut acc: YouAcc, out: &Summary) -> Option<You> {
             .iter()
             .map(|(_, staked, got)| *got as i64 - *staked as i64)
             .sum(),
+        gifted: acc.gifted,
+        received: acc.received,
     })
 }
 
@@ -611,6 +669,36 @@ mod tests {
         (0..minutes)
             .map(|m| minute(from + m * 60, tz, label, online, 0))
             .collect()
+    }
+
+    #[test]
+    fn gifts_find_the_most_generous_and_count_for_you() {
+        let gift = |from: &str, to: &str, n| Line::Gift {
+            ts: SAT_20_UTC,
+            tz: 60,
+            from: from.into(),
+            to: to.into(),
+            n,
+        };
+        let lines = vec![
+            gift("Max", "Anna", 300),
+            gift("Max", "Jonas", 100),
+            gift("Anna", "Max", 350),
+            gift("Max", "Anna", 50),
+        ];
+        let (s, you) = summarize_for(2026, lines.clone(), Some("Anna"));
+        assert_eq!(
+            s.most_generous,
+            Some(Generous {
+                name: "Max".into(),
+                total: 450,
+                count: 3,
+                top_recipient: Some("Anna".into()),
+            })
+        );
+        let you = you.expect("gifts alone make a personal year");
+        assert_eq!((you.gifted, you.received), (350, 350));
+        assert!(summarize(2026, Vec::new()).most_generous.is_none());
     }
 
     #[test]

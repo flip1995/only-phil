@@ -100,6 +100,16 @@ pub enum Line {
         answer: usize,
         n: u64,
     },
+    /// A friend gifted another friend points.
+    Gift {
+        ts: i64,
+        tz: i32,
+        #[serde(rename = "f")]
+        from: String,
+        #[serde(rename = "t")]
+        to: String,
+        n: u64,
+    },
     /// A prediction ended (resolved, cancelled or refunded later): what each
     /// bettor staked and got back. A later line for the same `id` replaces
     /// an earlier one (a refund after the result).
@@ -247,6 +257,7 @@ impl Line {
             | Line::Exit { ts, tz, .. }
             | Line::Pts { ts, tz, .. }
             | Line::Bet { ts, tz, .. }
+            | Line::Gift { ts, tz, .. }
             | Line::Pred { ts, tz, .. } => (ts, tz),
         }
     }
@@ -427,6 +438,19 @@ mod tests {
             r#"{"k":"pred","ts":1,"tz":0,"id":7,"q":"Who wins?","st":"resolved","w":"Bayern","p":[["Max",100,250]]}"#
         );
         assert_eq!(serde_json::from_str::<Line>(&text).unwrap(), pred);
+        let gift = Line::Gift {
+            ts: 1,
+            tz: 0,
+            from: "Max".into(),
+            to: "Anna".into(),
+            n: 500,
+        };
+        let text = serde_json::to_string(&gift).unwrap();
+        assert_eq!(
+            text,
+            r#"{"k":"gift","ts":1,"tz":0,"f":"Max","t":"Anna","n":500}"#
+        );
+        assert_eq!(serde_json::from_str::<Line>(&text).unwrap(), gift);
     }
 
     #[test]

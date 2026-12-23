@@ -153,7 +153,7 @@ pub fn lines(year: i32) -> Vec<Line> {
                 .iter()
                 .map(|(name, answer, amount)| {
                     let got = match (winning, *answer == winner) {
-                        (0, _) => *amount,
+                        (0, _) => 0,
                         (_, true) => pot * amount / winning,
                         (_, false) => 0,
                     };
@@ -168,6 +168,19 @@ pub fn lines(year: i32) -> Vec<Line> {
                 state: "resolved".to_owned(),
                 winner: Some(answers[winner].to_owned()),
                 payouts,
+            });
+        }
+        // Now and then a friend gifts another some points.
+        if bettors.len() >= 2 && rng.next() < 0.25 {
+            let from = bettors[rng.below(bettors.len())].clone();
+            let others: Vec<&&String> = bettors.iter().filter(|n| ***n != from).collect();
+            let to = (*others[rng.below(others.len())]).clone();
+            lines.push(Line::Gift {
+                ts: first_ts + (minutes / 3) * 60,
+                tz,
+                from,
+                to,
+                n: [100, 200, 500][rng.below(3)],
             });
         }
         for m in 0..minutes {
@@ -245,5 +258,7 @@ mod tests {
         );
         assert!(you.points > 10_000 && you.bets > 3, "{you:?}");
         assert!(you.biggest_win.is_some() && you.boldest_bet.is_some());
+        assert!(a.most_generous.is_some(), "sample gifts");
+        assert!(you.gifted + you.received > 0, "{you:?}");
     }
 }

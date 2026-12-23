@@ -51,6 +51,10 @@ can **Ask a question** yourself: the 1,000 ★ become your bet on your own answe
 and you close betting and pick the winner. Don't want them? Untick **Show
 predictions** in the Account menu; you still collect points.
 
+**Gifts.** In the Account menu, **Gift points** sends some of your points to
+another friend with an account, with a short message if you like. They get a
+notice. You can't take a gift back; Phil sees every gift.
+
 **Wrapped** (at `/wrapped`, or the button at the top if Phil turned it on)
 looks back at Phil's year: hours streamed, top streams, peak night, who watched
 the most. Logged in to your account, you also see your own year and points.
@@ -196,10 +200,13 @@ someone abuses that, **Refund** under **History** undoes a resolved question
 (stakes back, winnings taken back, never below 0), and under **Users** you can
 untick **May ask** for them, set a new password, or delete the account.
 **Give** adds points to a friend's account (a minus takes some away, never
-below 0); they get a notice.
+below 0); they get a notice. **Gifts** lists every gift between friends; if
+one looks like abuse (e.g. points farmed on a second account), take them back
+with **Give** and a minus.
 
 Accounts and points are in `%LOCALAPPDATA%\only-phil\accounts.json` (passwords
-only as hashes), every question ever in `predictions.json` next to it.
+only as hashes), every question ever in `predictions.json` and every gift in
+`gifts.json` next to it.
 
 #### Wrapped: your year in numbers
 

@@ -35,6 +35,7 @@ type Summary = {
   first: string | null;
   last: string | null;
   unexpected_exits: number;
+  most_generous: { name: string; total: number; count: number; top_recipient: string | null } | null;
 };
 /** The logged-in friend's own year (only sent to them). */
 type You = {
@@ -52,6 +53,8 @@ type You = {
   biggest_win: { question: string; points: number } | null;
   boldest_bet: { question: string; points: number } | null;
   net: number;
+  gifted: number;
+  received: number;
 };
 type Response = { summary: Summary; you: You | null; years: number[]; button: boolean };
 
@@ -238,7 +241,7 @@ function yourCards(you: You, year: number): Card[] {
       ),
     );
   }
-  if (you.points > 0 || you.bets > 0) {
+  if (you.points > 0 || you.bets > 0 || you.gifted > 0 || you.received > 0) {
     out.push(
       card(
         "points",
@@ -249,6 +252,9 @@ function yourCards(you: You, year: number): Card[] {
           : line("No predictions played yet. Next year?"),
         you.biggest_win ? line(`Best call: +${number(you.biggest_win.points)} ★ on "${you.biggest_win.question}"`, "hint") : null,
         you.boldest_bet ? line(`Boldest bet: ${number(you.boldest_bet.points)} ★ on "${you.boldest_bet.question}"`, "hint") : null,
+        you.gifted > 0 || you.received > 0
+          ? line(`Gifts: ${number(you.gifted)} ★ given, ${number(you.received)} ★ received.`, "hint")
+          : null,
       ),
     );
   }
@@ -371,6 +377,18 @@ function cards(s: Summary, you: You | null): Card[] {
           ? line(`Most loyal: ${s.most_loyal.name}, there on ${plural(s.most_loyal.evenings, "evening")}.`, "hint")
           : null,
         s.night_owl ? line(`Night owl: ${s.night_owl.name}, still watching at ${s.night_owl.time}.`, "hint") : null,
+      ),
+    );
+  }
+  if (s.most_generous) {
+    const g = s.most_generous;
+    out.push(
+      card(
+        "generous",
+        kicker("Most generous"),
+        el("h2", {}, g.name),
+        line(`${number(g.total)} ★ given away in ${plural(g.count, "gift")}.`),
+        g.top_recipient ? line(`Lucky ${g.top_recipient} got the most of it.`, "hint") : null,
       ),
     );
   }

@@ -37,6 +37,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/account/login", post(account_login))
         .route("/api/account/logout", post(account_logout))
         .route("/api/account/opt-out", post(set_opt_out))
+        .route("/api/account/gift", post(gift))
+        .route("/api/accounts/names", get(account_names))
         .route("/api/predictions", post(buy_prediction))
         .route("/api/predictions/{id}/bet", post(bet))
         .route("/api/predictions/{id}/lock", post(lock_prediction))
@@ -433,7 +435,7 @@ async fn handle_socket(state: AppState, socket: WebSocket, prefer_relay: bool, v
             notice = notices.recv() => {
                 if let (Ok(notice), Some(me)) = (notice, account.as_deref()) {
                     let for_me = notice.user.as_deref().is_none_or(|u| u.eq_ignore_ascii_case(me));
-                    if for_me && state.game.takes_part(me) {
+                    if for_me && (notice.always || state.game.takes_part(me)) {
                         let _ = out_tx.send(ServerMsg::Notice { text: notice.text });
                     }
                 }
@@ -663,6 +665,46 @@ async fn set_opt_out(
     respond(state.game.set_opt_out(&user, req.opted_out))
 }
 
+#[derive(Deserialize)]
+struct GiftRequest {
+    to: String,
+    /// Unsigned on purpose: -500, 1.5, 1e9 or "500" fail to parse, so
+    /// nobody can pull points from someone else. 0 is refused by the game.
+    amount: u64,
+    #[serde(default)]
+    message: String,
+}
+
+/// A friend gifts points to another friend.
+async fn gift(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    req: Result<Json<GiftRequest>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let user = match require_account(&state, &headers) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    let Ok(Json(req)) = req else {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "Enter a whole number of points, 1 or more.",
+        );
+    };
+    match state.game.gift(&user, &req.to, req.amount, &req.message) {
+        Ok(points) => Json(json!({ "points": points })).into_response(),
+        Err(message) => fail(StatusCode::BAD_REQUEST, &message),
+    }
+}
+
+/// The other friends' account names, for the gift picker.
+async fn account_names(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match require_account(&state, &headers) {
+        Ok(user) => Json(json!({ "names": state.game.other_names(&user) })).into_response(),
+        Err(response) => response,
+    }
+}
+
 fn respond<T: serde::Serialize>(result: Result<T, String>) -> Response {
     match result {
         Ok(value) => Json(json!({ "ok": true, "result": value })).into_response(),
@@ -790,6 +832,22 @@ fn paused_changes(before: &PausedStreams, now: &PausedStreams) -> Vec<ServerMsg>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gift_amounts_must_be_whole_and_positive() {
+        let parse = |json: &str| serde_json::from_str::<GiftRequest>(json).map(|r| r.amount);
+        assert_eq!(parse(r#"{"to":"Anna","amount":500}"#).unwrap(), 500);
+        // Taking points (or anything that isn't a whole number) can't even
+        // be sent: it fails to parse, and the endpoint answers 400.
+        for bad in ["-1", "-500", "1.5", "1e9", "\"500\"", "\"−500\"", "null"] {
+            assert!(
+                parse(&format!(r#"{{"to":"Anna","amount":{bad}}}"#)).is_err(),
+                "{bad}"
+            );
+        }
+        // 0 parses, but the game refuses it (see game tests).
+        assert_eq!(parse(r#"{"to":"Anna","amount":0}"#).unwrap(), 0);
+    }
 
     #[test]
     fn preview_image_gets_the_visitors_origin() {

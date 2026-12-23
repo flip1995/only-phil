@@ -35,6 +35,7 @@ pub fn router(state: AppState, port: u16) -> Router {
         .route("/api/users/{name}/blocked", post(set_user_blocked))
         .route("/api/users/{name}/password", post(set_user_password))
         .route("/api/users/{name}/points", post(give_user_points))
+        .route("/api/gifts", get(gifts))
         .route("/api/predictions", get(predictions).post(create_prediction))
         .route("/api/predictions/{id}/lock", post(lock_prediction))
         .route("/api/predictions/{id}/resolve", post(resolve_prediction))
@@ -220,6 +221,11 @@ fn respond(result: Result<(), String>) -> Response {
 }
 
 /// Friends with accounts: points, blocked, online now.
+/// Every gift between friends, newest first.
+async fn gifts(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(json!({ "gifts": state.game.gifts() }))
+}
+
 async fn users(State(state): State<AppState>) -> Json<serde_json::Value> {
     let online = state.registry.online().into_iter().flatten().collect();
     Json(json!({ "users": state.game.users(&online) }))

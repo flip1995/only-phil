@@ -1,5 +1,6 @@
 // The control panel's "Predictions" and "Users" sections: start and settle
-// predictions (including refunds), and manage friends' accounts.
+// predictions (including refunds), manage friends' accounts, and see every
+// gift between friends.
 
 type Bet = { user: string; answer: number; amount: number };
 type Prediction = {
@@ -25,6 +26,8 @@ type User = {
   created: number;
   online: boolean;
 };
+
+type Gift = { from: string; to: string; amount: number; message?: string; at: number };
 
 const MAX_ANSWERS = 6;
 
@@ -74,8 +77,10 @@ const running = el("div", { className: "game-running" });
 const history = el("div", { className: "game-history" });
 const usersList = el("div");
 const usersStatus = el("p", { className: "hint" });
+const giftsList = el("div");
 let shownPredictions = "";
 let shownUsers = "";
+let shownGifts = "";
 
 /** Builds both sections once; the lists refresh in place. */
 export function renderGame() {
@@ -99,6 +104,13 @@ export function renderGame() {
     el("p", { className: "hint" }, "Friends' accounts. They create them on the viewer page."),
     usersList,
     usersStatus,
+    el("h3", {}, "Gifts"),
+    el(
+      "p",
+      { className: "hint" },
+      "Every gift between friends, newest first. To undo one, take the points back with Give (a minus).",
+    ),
+    giftsList,
   );
 }
 
@@ -150,9 +162,10 @@ function createForm(): HTMLElement {
 /** `force`: redraw even while the cursor is in a section (after an action there). */
 export async function loadGame(force = false) {
   try {
-    const [{ predictions }, { users }] = await Promise.all([
+    const [{ predictions }, { users }, { gifts }] = await Promise.all([
       api<{ predictions: Prediction[] }>("GET", "/api/predictions"),
       api<{ users: User[] }>("GET", "/api/users"),
+      api<{ gifts: Gift[] }>("GET", "/api/gifts"),
     ]);
     // Don't redraw under the streamer's cursor (typing), unless they just acted.
     const busy = (root: HTMLElement) => !force && root.contains(document.activeElement);
@@ -165,6 +178,11 @@ export async function loadGame(force = false) {
     if (uKey !== shownUsers && !busy(usersList)) {
       shownUsers = uKey;
       showUsers(users);
+    }
+    const gKey = JSON.stringify(gifts);
+    if (gKey !== shownGifts) {
+      shownGifts = gKey;
+      showGifts(gifts);
     }
   } catch (err) {
     predictionsStatus.textContent = (err as Error).message;
@@ -180,6 +198,7 @@ async function act(path: string, body: unknown = {}, status = predictionsStatus)
   }
   shownPredictions = "";
   shownUsers = "";
+  shownGifts = "";
   loadGame(true);
 }
 
@@ -311,6 +330,36 @@ function historyRow(p: Prediction, open: boolean): HTMLElement {
   const row = el("details", { className: "game-history-row", open }, ...parts);
   row.dataset.id = String(p.id);
   return row;
+}
+
+/** The newest gifts (all of them are in gifts.json). */
+const GIFTS_SHOWN = 50;
+
+function showGifts(gifts: Gift[]) {
+  if (!gifts.length) {
+    giftsList.replaceChildren(el("p", { className: "hint" }, "No gifts yet."));
+    return;
+  }
+  giftsList.replaceChildren(
+    el(
+      "table",
+      { className: "game-users game-gifts" },
+      el("tr", {}, el("th", {}, "When"), el("th", {}, "From → to"), el("th", {}, "Points"), el("th", {}, "Message")),
+      ...gifts.slice(0, GIFTS_SHOWN).map((g) =>
+        el(
+          "tr",
+          {},
+          el("td", { className: "hint" }, when(g.at)),
+          el("td", {}, `${g.from} → ${g.to}`),
+          el("td", {}, stars(g.amount)),
+          el("td", {}, g.message ?? ""),
+        ),
+      ),
+    ),
+    ...(gifts.length > GIFTS_SHOWN
+      ? [el("p", { className: "hint" }, `${gifts.length - GIFTS_SHOWN} older gifts not shown.`)]
+      : []),
+  );
 }
 
 function showUsers(users: User[]) {

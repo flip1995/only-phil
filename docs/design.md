@@ -96,7 +96,8 @@ with `id`, label `l`, viewer accounts `v` and relay count `r`, `o` open pages by
 account, `b` bytes sent directly, `f` frames encoded), `start`, `end` and
 `rename` (streams seen at a tick), `exit` (written by the watchdog after an
 unexpected exit), `pts` (account `u` earned `n` points), `bet` (`u` put `n` on
-answer `a` of prediction `id`), and `pred` (a prediction ended: question `q`,
+answer `a` of prediction `id`), `gift` (`f` gave `t` `n` points; no message),
+and `pred` (a prediction ended: question `q`,
 state `st`, winner `w`, and `p` = `[account, staked, got back]`; a later `pred`
 line for the same `id`, e.g. after a refund, replaces the earlier one). Labels
 are the stream's name, else the browser host or the program name, never window
@@ -112,7 +113,9 @@ After the viewer-password login a friend can create an account (name, password
 of at least 4 characters). `<data dir>/accounts.json` holds names, Argon2
 hashes, points, the blocked and opted-out flags and the login tokens (cookie
 `op_account`, 400 days, renewed on every visit); `predictions.json` holds every prediction with all
-bets and payouts. Both are rewritten after each change (temp file + rename).
+bets and payouts; `gifts.json` every gift between friends (from, to, amount,
+optional message, time; amounts are unsigned, so a gift can't take points).
+All are rewritten after each change (temp file + rename).
 Account logins share the viewer login's guessing limit.
 
 Points: every few seconds a task adds the elapsed time for each account that

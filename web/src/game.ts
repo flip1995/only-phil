@@ -1,5 +1,6 @@
 // Accounts, points and predictions on the viewer page: the Account menu,
-// the prediction cards (bottom left), the "Ask a question" dialog and toasts.
+// the prediction cards (bottom left), the "Ask a question" and "Gift points"
+// dialogs and toasts.
 // The server pushes the account and the running predictions over the viewer
 // WebSocket; actions go to /api/account/… and /api/predictions/….
 
@@ -180,6 +181,11 @@ export class GameUi {
       this.menu.open = false;
       this.openAskDialog(a);
     });
+    const gift = el("button", { title: "Give some of your points to another friend" }, "Gift points");
+    gift.addEventListener("click", () => {
+      this.menu.open = false;
+      this.openGiftDialog(a);
+    });
     const logout = el("button", {}, "Log out");
     logout.addEventListener("click", async () => {
       await post("/api/account/logout").catch(() => undefined);
@@ -192,6 +198,7 @@ export class GameUi {
       ...(a.opted_out ? [el("p", { className: "hint" }, "Points keep counting while predictions are hidden.")] : []),
       ...(a.opted_out ? [] : [ask]),
       ...(!a.can_buy && !a.opted_out ? [el("p", { className: "hint" }, this.buyHint(a))] : []),
+      gift,
       logout,
     ];
   }
@@ -269,6 +276,86 @@ export class GameUi {
     });
     document.body.append(dialog);
     question.focus();
+  }
+
+  // ---------- Gift points ----------
+
+  private async openGiftDialog(a: AccountView) {
+    const to = el("select", { required: true, title: "Who gets the points" });
+    // Whole numbers of 1 or more only; the server refuses anything else too.
+    const amount = el("input", {
+      type: "number",
+      min: "1",
+      step: "1",
+      max: String(a.points),
+      placeholder: "★",
+      required: true,
+      title: `How many points (you have ${stars(a.points)})`,
+    });
+    amount.addEventListener("keydown", (e) => {
+      if (["-", "+", "e", "E", ".", ","].includes(e.key)) e.preventDefault();
+    });
+    amount.addEventListener("input", () => {
+      if (amount.value.startsWith("-")) amount.value = amount.value.replace(/^-+/, "");
+    });
+    const quick = (label: string, value: number) => {
+      const b = el("button", { type: "button", disabled: value < 1 }, label);
+      b.addEventListener("click", () => (amount.value = String(Math.min(value, a.points))));
+      return b;
+    };
+    const message = el("input", { type: "text", maxLength: 60, placeholder: "Message (optional), e.g. for the beer" });
+    const error = el("p", { className: "error" });
+    const cancel = el("button", { type: "button" }, "Cancel");
+    const submit = el("button", { className: "primary", type: "submit" }, "Gift");
+    const form = el(
+      "form",
+      { className: "dialog-box" },
+      el("h3", {}, "Gift points"),
+      el("p", { className: "hint" }, `You have ${stars(a.points)}. Your friend gets a notice.`),
+      to,
+      el("div", { className: "bet-row" }, amount, quick("100", 100), quick("500", 500), quick("All", a.points)),
+      message,
+      el("div", { className: "row dialog-actions" }, cancel, submit),
+      error,
+    );
+    const dialog = el("div", { className: "dialog" }, form);
+    const close = () => dialog.remove();
+    cancel.addEventListener("click", close);
+    dialog.addEventListener("click", (e) => {
+      if (e.target === dialog) close();
+    });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const n = Number(amount.value);
+      if (!Number.isInteger(n) || n < 1) {
+        error.textContent = "Gift a whole number of points, 1 or more.";
+        return;
+      }
+      submit.disabled = true;
+      try {
+        await post("/api/account/gift", { to: to.value, amount: n, message: message.value });
+        close();
+        this.notice(`You gave ${to.value} ${stars(n)}.`);
+      } catch (err) {
+        error.textContent = (err as Error).message;
+        submit.disabled = false;
+      }
+    });
+    document.body.append(dialog);
+    try {
+      const res = await fetch("/api/accounts/names");
+      const { names } = (await res.json()) as { names: string[] };
+      if (!names.length) {
+        to.append(el("option", { value: "" }, "No other friends with an account yet"));
+        to.disabled = true;
+        submit.disabled = true;
+      } else {
+        to.append(el("option", { value: "", disabled: true, selected: true }, "Pick a friend"), ...names.map((n) => el("option", { value: n }, n)));
+      }
+    } catch {
+      error.textContent = "Couldn't load your friends' names.";
+    }
+    to.focus();
   }
 
   // ---------- Prediction cards ----------

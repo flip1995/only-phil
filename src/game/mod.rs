@@ -6,8 +6,11 @@
 //! [`BUY_COST`] points) starts a multiple-choice prediction, friends put
 //! points on an answer, and the winners share the pot (see [`predictions`]).
 //!
-//! Everything lives in `<data dir>/accounts.json` and `predictions.json`,
-//! saved after every change (temp file + rename). Passwords are Argon2 hashes.
+//! Friends can also gift each other points; every gift is kept for Phil.
+//!
+//! Everything lives in `<data dir>/accounts.json`, `predictions.json` and
+//! `gifts.json`, saved after every change (temp file + rename). Passwords are
+//! Argon2 hashes.
 //! Trust model: a friend who bought a question resolves it themselves; Phil
 //! can lock, resolve, cancel or refund any prediction, and block friends from
 //! buying questions.
@@ -68,6 +71,40 @@ pub struct Notice {
     /// The account it is for; `None`: every account that takes part.
     pub user: Option<String>,
     pub text: String,
+    /// Also for accounts that hid predictions (gifts, points from Phil):
+    /// those notices are about their balance, not about predictions.
+    pub always: bool,
+}
+
+/// The longest gift message, in characters.
+pub const MAX_GIFT_MESSAGE: usize = 60;
+
+/// One gift between friends, as kept in `gifts.json` for Phil.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Gift {
+    pub from: String,
+    pub to: String,
+    pub amount: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Unix seconds.
+    pub at: u64,
+}
+
+/// `<data dir>/gifts.json`: every gift ever, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct GiftsFile {
+    gifts: Vec<Gift>,
+}
+
+/// A gift message as typed: control characters removed, trimmed, at most
+/// [`MAX_GIFT_MESSAGE`] characters; empty means none.
+fn clean_message(raw: &str) -> Option<String> {
+    let text: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let text: String = text.trim().chars().take(MAX_GIFT_MESSAGE).collect();
+    let text = text.trim_end().to_owned();
+    (!text.is_empty()).then_some(text)
 }
 
 /// The logged-in friend, as their viewer page shows them.
@@ -146,6 +183,7 @@ struct PredictionsFile {
 struct GameState {
     accounts: AccountsFile,
     predictions: PredictionsFile,
+    gifts: GiftsFile,
     /// Seconds watched toward the next award, per account (not saved).
     progress: HashMap<String, u64>,
 }
@@ -209,6 +247,7 @@ impl Game {
         let state = GameState {
             accounts: load(&dir.join("accounts.json")),
             predictions: load(&dir.join("predictions.json")),
+            gifts: load(&dir.join("gifts.json")),
             progress: HashMap::new(),
         };
         Arc::new(Self {
@@ -235,6 +274,10 @@ impl Game {
 
     fn save_predictions(&self, state: &GameState) {
         save(&self.dir.join("predictions.json"), &state.predictions);
+    }
+
+    fn save_gifts(&self, state: &GameState) {
+        save(&self.dir.join("gifts.json"), &state.gifts);
     }
 
     /// After a change: wake the viewer pages, send notices, note it for Wrapped.
@@ -552,6 +595,7 @@ impl Game {
         let notice = Notice {
             user: None,
             text: format!("New question from {by}: {question}"),
+            always: false,
         };
         self.changed(vec![notice], lines);
         Ok(id)
@@ -708,6 +752,7 @@ impl Game {
                 Notice {
                     user: Some(bet.user.clone()),
                     text,
+                    always: false,
                 }
             })
             .collect();
@@ -753,6 +798,7 @@ impl Game {
                     "\"{}\" was cancelled: your {} ★ are back.",
                     prediction.question, b.amount
                 ),
+                always: false,
             })
             .collect();
         let line = Self::pred_line(prediction, |b| b.amount);
@@ -803,6 +849,7 @@ impl Game {
             .map(|(user, _)| Notice {
                 user: Some(user),
                 text: format!("Phil undid \"{question}\": your points are as before your bet."),
+                always: false,
             })
             .collect();
         tracing::info!(id, "prediction refunded");
@@ -854,6 +901,98 @@ impl Game {
                 }
             })
             .collect()
+    }
+
+    // ---------- Gifts ----------
+
+    /// Moves `amount` points from `from` to `to`: at least 1 (an unsigned
+    /// amount, so nobody can pull points from someone else), at most the
+    /// giver's balance. Returns the giver's new balance. Blocked friends may
+    /// gift too: blocking is about questions only.
+    pub fn gift(&self, from: &str, to: &str, amount: u64, message: &str) -> Result<u64, String> {
+        if amount == 0 {
+            return Err("Gift at least 1 ★.".into());
+        }
+        let message = clean_message(message);
+        let mut state = self.state.lock().unwrap();
+        let giver = state
+            .accounts
+            .find(from)
+            .ok_or("Log in to your account first.")?
+            .username
+            .clone();
+        let receiver = state
+            .accounts
+            .find(to)
+            .ok_or("There's no friend with that name.")?
+            .username
+            .clone();
+        if fold(&giver) == fold(&receiver) {
+            return Err("You can't gift points to yourself.".into());
+        }
+        let balance = state.accounts.find(&giver).map_or(0, |a| a.points);
+        if amount > balance {
+            return Err(format!("You have {balance} ★."));
+        }
+        let after = balance - amount;
+        if let Some(a) = state.accounts.find_mut(&giver) {
+            a.points = after;
+        }
+        if let Some(a) = state.accounts.find_mut(&receiver) {
+            a.points = a.points.saturating_add(amount);
+        }
+        state.gifts.gifts.push(Gift {
+            from: giver.clone(),
+            to: receiver.clone(),
+            amount,
+            message: message.clone(),
+            at: now(),
+        });
+        self.save_accounts(&state);
+        self.save_gifts(&state);
+        drop(state);
+        tracing::info!(from = %giver, to = %receiver, amount, "points gifted");
+        let text = match &message {
+            Some(m) => format!("{giver} gave you {amount} ★: {m}"),
+            None => format!("{giver} gave you {amount} ★."),
+        };
+        let (ts, tz) = Self::line_time();
+        self.changed(
+            vec![Notice {
+                user: Some(receiver.clone()),
+                text,
+                always: true,
+            }],
+            vec![Line::Gift {
+                ts,
+                tz,
+                from: giver,
+                to: receiver,
+                n: amount,
+            }],
+        );
+        Ok(after)
+    }
+
+    /// The other accounts' names (for the gift picker), sorted.
+    pub fn other_names(&self, me: &str) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let me = fold(me);
+        let mut names: Vec<String> = state
+            .accounts
+            .accounts
+            .iter()
+            .filter(|a| fold(&a.username) != me)
+            .map(|a| a.username.clone())
+            .collect();
+        names.sort_by_key(|n| fold(n));
+        names
+    }
+
+    /// Every gift, newest first (for Phil).
+    pub fn gifts(&self) -> Vec<Gift> {
+        let state = self.state.lock().unwrap();
+        state.gifts.gifts.iter().rev().cloned().collect()
     }
 
     /// Whether this account sees predictions (and their notices).
@@ -940,6 +1079,7 @@ impl Game {
             vec![Notice {
                 user: Some(name),
                 text,
+                always: true,
             }],
             Vec::new(),
         );
@@ -1036,6 +1176,85 @@ mod tests {
 
     fn answers(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn friends_gift_points_to_each_other() {
+        let (game, dir) = game();
+        game.create_account("Max", "pass1").unwrap();
+        game.create_account("Anna", "pass1").unwrap();
+        give(&game, "Max", 1000);
+        let mut notices = game.notices();
+        // Names match without case; the giver's new balance comes back.
+        assert_eq!(
+            game.gift("max", "ANNA", 300, "  for the\u{7} beer \n"),
+            Ok(700)
+        );
+        assert_eq!((points(&game, "Max"), points(&game, "Anna")), (700, 300));
+        let notice = notices.try_recv().unwrap();
+        assert_eq!(notice.user.as_deref(), Some("Anna"));
+        assert_eq!(notice.text, "Max gave you 300 ★: for the beer");
+        assert!(notice.always, "also for friends who hid predictions");
+        // Without a message; all of it.
+        assert_eq!(game.gift("Max", "Anna", 700, "   "), Ok(0));
+        assert_eq!(notices.try_recv().unwrap().text, "Max gave you 700 ★.");
+        assert_eq!(game.gifts()[0].message, None);
+        assert_eq!(game.gifts()[1].message.as_deref(), Some("for the beer"));
+        // Long messages are cut. (`give` sets a balance: Anna has 10 now.)
+        give(&game, "Anna", 10);
+        game.gift("Anna", "Max", 1, &"x".repeat(100)).unwrap();
+        assert_eq!(
+            game.gifts()[0].message.as_ref().map(|m| m.chars().count()),
+            Some(MAX_GIFT_MESSAGE)
+        );
+        assert_eq!(game.other_names("anna"), ["Max"]);
+        // Kept across a restart, newest first.
+        let reloaded = Game::load(dir.clone(), None);
+        assert_eq!(reloaded.gifts(), game.gifts());
+        assert_eq!(reloaded.gifts().len(), 3);
+        assert_eq!(
+            (points(&reloaded, "Max"), points(&reloaded, "Anna")),
+            (1, 9)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn gifts_never_take_points_or_go_negative() {
+        let (game, dir) = game();
+        game.create_account("Max", "pass1").unwrap();
+        game.create_account("Anna", "pass1").unwrap();
+        give(&game, "Max", 100);
+        give(&game, "Anna", 50);
+        // 0 is refused (negative amounts can't even be expressed: u64).
+        assert!(
+            game.gift("Max", "Anna", 0, "")
+                .unwrap_err()
+                .contains("at least 1")
+        );
+        assert!(
+            game.gift("Max", "Anna", 101, "")
+                .unwrap_err()
+                .contains("100")
+        );
+        assert!(
+            game.gift("Max", "max", 1, "")
+                .unwrap_err()
+                .contains("yourself")
+        );
+        assert!(
+            game.gift("Max", "Nobody", 1, "")
+                .unwrap_err()
+                .contains("no friend")
+        );
+        assert!(game.gift("Nobody", "Max", 1, "").is_err());
+        // Nothing moved, nothing recorded.
+        assert_eq!((points(&game, "Max"), points(&game, "Anna")), (100, 50));
+        assert!(game.gifts().is_empty());
+        // Blocked from asking questions: may still gift.
+        game.set_blocked("Max", true).unwrap();
+        assert_eq!(game.gift("Max", "Anna", 100, ""), Ok(0));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
