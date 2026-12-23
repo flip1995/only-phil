@@ -432,7 +432,14 @@ async function gift(db, site, account, body) {
       db.prepare("INSERT INTO wrapped_lines (year, line, src) VALUES (?1, ?2, 'worker')").bind(localYear(t, tz), JSON.stringify(line)),
     );
   }
-  await db.batch(statements);
+  try {
+    await db.batch(statements);
+  } catch (e) {
+    // The batch is one transaction, so none of it happened: give the points
+    // back instead of losing them.
+    await db.prepare("UPDATE accounts SET points = points + ?1 WHERE name_key = ?2").bind(amount, account.name_key).run();
+    throw e;
+  }
   return json({ points: taken.points });
 }
 

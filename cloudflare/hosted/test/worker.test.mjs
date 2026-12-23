@@ -255,6 +255,27 @@ test("gift amounts must be whole and positive", async () => {
   }
 });
 
+test("a gift that fails halfway gives the points back", async () => {
+  const { mf, db } = await setup();
+  try {
+    const max = await loggedIn(mf, "192.0.2.1");
+    await max.call("/api/account/create", { username: "Max", password: "pass1" });
+    const anna = await loggedIn(mf, "192.0.2.2");
+    await anna.call("/api/account/create", { username: "Anna", password: "pass1" });
+    await db.prepare("UPDATE accounts SET points = 500 WHERE name_key = 'max'").run();
+    // The second step (credit, gift, notice) fails: no notices table.
+    await db.prepare("DROP TABLE notices").run();
+    const r = await max.call("/api/account/gift", { to: "Anna", amount: 200 });
+    assert.equal(r.status, 500);
+    const points = async (key) => (await db.prepare("SELECT points FROM accounts WHERE name_key = ?1").bind(key).first()).points;
+    assert.equal(await points("max"), 500, "Max gets his points back");
+    assert.equal(await points("anna"), 0);
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM gifts").first()).n, 0);
+  } finally {
+    await mf.dispose();
+  }
+});
+
 test("accounts without a password: prompt and password link", async () => {
   const { mf, db } = await setup();
   try {
