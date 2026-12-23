@@ -44,10 +44,19 @@ fn pending_path(data_dir: &Path) -> std::path::PathBuf {
     data_dir.join("hosted-pending.json")
 }
 
+/// What [`open`] found.
+pub struct Opened {
+    pub db: Arc<Db>,
+    pub snapshot: Snapshot,
+    /// Hosted mode couldn't reach D1: `snapshot` is the copy from an earlier
+    /// run (see [`Game::wait_for_database`]).
+    pub from_cache: bool,
+}
+
 /// Opens the database the settings ask for, migrated, with its data. In
 /// hosted mode without a connection, the copy from the last run is used
 /// (writes wait in a file until D1 is back).
-pub async fn open(settings: &SettingsStore) -> anyhow::Result<(Arc<Db>, Snapshot)> {
+pub async fn open(settings: &SettingsStore) -> anyhow::Result<Opened> {
     let data_dir = settings.data_dir();
     let hosting = settings.get().hosting;
     if let (true, Some(config)) = (hosting.enabled, hosting.d1()) {
@@ -61,25 +70,56 @@ pub async fn open(settings: &SettingsStore) -> anyhow::Result<(Arc<Db>, Snapshot
         match loaded {
             Ok(snapshot) => {
                 save_cache(&data_dir, &snapshot);
-                return Ok((db, snapshot));
+                return Ok(Opened {
+                    db,
+                    snapshot,
+                    from_cache: false,
+                });
             }
             Err(DbError::Sql(e)) => anyhow::bail!("the hosted database (D1) refused: {e}"),
             Err(e) => {
-                let cached = std::fs::read_to_string(cache_path(&data_dir))
-                    .ok()
-                    .and_then(|t| serde_json::from_str::<Snapshot>(&t).ok());
-                let Some(snapshot) = cached else {
+                let Some(snapshot) = read_cache(&data_dir) else {
                     anyhow::bail!("{e}, and there is no copy from an earlier start");
                 };
-                tracing::warn!("{e}; starting with the copy from the last run");
-                return Ok((db, snapshot));
+                tracing::warn!(
+                    "{e}; starting with the copy from the last run \
+                     (new accounts and predictions wait for the database)"
+                );
+                return Ok(Opened {
+                    db,
+                    snapshot,
+                    from_cache: true,
+                });
             }
         }
     }
     let db = Db::open_local(data_dir.join(LOCAL_FILE))?;
     schema::migrate(&db).await?;
     let snapshot = store::load(&db).await?;
-    Ok((db, snapshot))
+    Ok(Opened {
+        db,
+        snapshot,
+        from_cache: false,
+    })
+}
+
+/// At shutdown (hosted mode): sends what D1 doesn't have yet, then keeps a
+/// fresh copy of D1's data for a start without a connection. Each step is
+/// skipped if the one before failed; unsent writes stay in their file.
+pub async fn shutdown(db: &Db, data_dir: &Path) {
+    if db.flush().await.is_err() {
+        return;
+    }
+    match store::load(db).await {
+        Ok(snapshot) => save_cache(data_dir, &snapshot),
+        Err(e) => tracing::debug!("no fresh copy of the hosted data at shutdown: {e}"),
+    }
+}
+
+fn read_cache(data_dir: &Path) -> Option<Snapshot> {
+    std::fs::read_to_string(cache_path(data_dir))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
 }
 
 fn save_cache(data_dir: &Path, snapshot: &Snapshot) {
@@ -180,12 +220,19 @@ async fn poll(
     if *seen == now {
         return Ok(());
     }
+    let waiting = game.waiting_for_database();
+    if waiting {
+        // Started without D1: its schema wasn't checked yet either.
+        schema::migrate(db).await?;
+    }
     let before = db.pushed();
     let snapshot = store::load(db).await?;
     let fresh = || db.settled_since(before);
     let sessions_snapshot = snapshot.sessions.clone();
     if game.reload(snapshot.clone(), fresh) && sessions.reload(sessions_snapshot, fresh) {
-        if seen.is_some() {
+        if waiting {
+            tracing::info!("the hosted database is back: using its data");
+        } else if seen.is_some() {
             tracing::info!("took over changes made while the PC was off");
             // Lines the Worker added (gifts): read the years again when needed.
             *db.wrapped_mirror().lock().unwrap() = Default::default();
@@ -580,6 +627,77 @@ mod tests {
         let snap = store::load(&again).await.unwrap();
         assert_eq!(snap.accounts.find("anna").unwrap().points, 107);
         assert!(snap.notices.is_empty(), "handed out");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Started from an old copy (D1 unreachable): nothing new may reuse an
+    /// id or name D1 gave out since; once D1 answers, its data takes over.
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn starting_from_the_copy_waits_for_d1_before_creating() {
+        use crate::db::d1::{D1Config, fake};
+        use crate::game::{Actor, WAITING_FOR_DB};
+        use std::sync::atomic::Ordering;
+        let (base, fake) = fake::start().await;
+        let dir =
+            std::env::temp_dir().join(format!("only-phil-cache-{}", crate::auth::random_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = D1Config {
+            account_id: "acc".into(),
+            database_id: "db".into(),
+            api_token: "t".into(),
+            api_base: base,
+        };
+        let answers = ["a".to_owned(), "b".to_owned()];
+
+        // Last run: Max, then the copy is saved at shutdown; afterwards Anna
+        // and prediction 1 reach D1 but not the copy.
+        let db = Db::open_d1(config.clone(), pending_path(&dir));
+        schema::migrate(&db).await.unwrap();
+        let game = Game::open(db.clone(), store::load(&db).await.unwrap(), None);
+        game.create_account("Max", "pass1").unwrap();
+        shutdown(&db, &dir).await;
+        assert_eq!(read_cache(&dir).unwrap().accounts.accounts.len(), 1);
+        game.create_account("Anna", "pass1").unwrap();
+        game.set_streaming(true);
+        assert_eq!(game.create(&Actor::Phil, "Q?", &answers, None), Ok(1));
+        db.flush().await.unwrap();
+
+        // This start: D1 can't be reached, so the game runs on the copy.
+        fake.down.store(true, Ordering::SeqCst);
+        let db = Db::open_d1(config, pending_path(&dir));
+        let cached = read_cache(&dir).unwrap();
+        let sessions = Arc::new(Sessions::open(db.clone(), cached.sessions.clone()));
+        let game = Game::open(db.clone(), cached, None);
+        game.wait_for_database();
+        game.set_streaming(true);
+        assert!(game.waiting_for_database());
+        assert_eq!(
+            game.create(&Actor::Phil, "Q?", &answers, None),
+            Err(WAITING_FOR_DB.into()),
+            "id 1 is taken in D1"
+        );
+        assert_eq!(
+            game.create_account("Bob", "pass1"),
+            Err(WAITING_FOR_DB.into())
+        );
+        assert_eq!(game.password_link("Max"), Err(WAITING_FOR_DB.into()));
+        assert_eq!(game.give_points("Max", 5), Ok(5), "deltas still work");
+        let mut seen = None;
+        assert!(poll(&db, &game, &sessions, &dir, &mut seen).await.is_err());
+        assert!(game.waiting_for_database());
+
+        // D1 answers again: its data takes over and creating works.
+        fake.down.store(false, Ordering::SeqCst);
+        db.flush().await.unwrap();
+        poll(&db, &game, &sessions, &dir, &mut seen).await.unwrap();
+        assert!(!game.waiting_for_database());
+        assert!(game.view("Anna").is_some());
+        assert_eq!(game.view("Max").unwrap().points, 5);
+        assert_eq!(game.create(&Actor::Phil, "Q2?", &answers, None), Ok(2));
+        assert!(game.create_account("Bob", "pass1").is_ok());
+        assert!(game.password_link("Max").is_ok());
+        assert_eq!(read_cache(&dir).unwrap().accounts.accounts.len(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 

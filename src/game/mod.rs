@@ -233,6 +233,10 @@ struct GameState {
     progress: HashMap<String, u64>,
     /// A stream runs: predictions can start and take bets.
     streaming: bool,
+    /// Hosted mode started from the copy of an earlier run (D1 couldn't be
+    /// reached): until D1's data is in, nothing new gets an id or a name
+    /// that D1 may have given out meanwhile.
+    waiting_for_db: bool,
 }
 
 /// Why an account login failed.
@@ -256,6 +260,8 @@ impl LoginFailure {
 pub const WRONG_LOGIN: &str = "Wrong name or password.";
 pub const NEEDS_PASSWORD: &str = "This account needs a new password: ask Phil for a password link.";
 pub const LINK_INVALID: &str = "This link doesn't work (any more). Ask Phil for a new one.";
+/// While hosted mode runs from an earlier run's copy (see `waiting_for_db`).
+pub const WAITING_FOR_DB: &str = "Waiting for the database: try again in a moment.";
 /// Predictions without a stream.
 pub const NO_STREAM_START: &str = "Start a stream first.";
 pub const NO_STREAM_BET: &str = "Predictions open during streams.";
@@ -328,6 +334,8 @@ impl Game {
     }
 
     fn take(state: &mut GameState, snapshot: Snapshot) {
+        // Fresh from the database: nothing to wait for any more.
+        state.waiting_for_db = false;
         state.shadow = Shadow {
             accounts: snapshot.accounts.clone(),
             predictions: snapshot.predictions.clone(),
@@ -341,6 +349,18 @@ impl Game {
 
     pub fn db(&self) -> Arc<Db> {
         self.db.read().unwrap().clone()
+    }
+
+    /// The data came from an earlier run's copy, not the database: creating
+    /// accounts, predictions and password links waits until the next
+    /// [`Self::reload`] (or [`Self::switch`]) brings the database's data.
+    pub fn wait_for_database(&self) {
+        self.state.lock().unwrap().waiting_for_db = true;
+        self.changed.send_modify(|v| *v += 1);
+    }
+
+    pub fn waiting_for_database(&self) -> bool {
+        self.state.lock().unwrap().waiting_for_db
     }
 
     /// Whether a stream runs. When the last one stops, betting closes on
@@ -424,18 +444,20 @@ impl Game {
             return Err(short_password());
         }
         let taken = || format!("\"{username}\" is taken. Pick another name or log in.");
-        if self
-            .state
-            .lock()
-            .unwrap()
-            .accounts
-            .find(&username)
-            .is_some()
         {
-            return Err(taken());
+            let state = self.state.lock().unwrap();
+            if state.waiting_for_db {
+                return Err(WAITING_FOR_DB.into());
+            }
+            if state.accounts.find(&username).is_some() {
+                return Err(taken());
+            }
         }
         let hash = hash_password(password);
         let mut state = self.state.lock().unwrap();
+        if state.waiting_for_db {
+            return Err(WAITING_FOR_DB.into());
+        }
         if state.accounts.find(&username).is_some() {
             return Err(taken());
         }
@@ -623,6 +645,9 @@ impl Game {
         if !state.streaming {
             return Some(NO_STREAM_ASK.into());
         }
+        if state.waiting_for_db {
+            return Some(WAITING_FOR_DB.into());
+        }
         if account.opted_out {
             return Some("Turn predictions on first.".into());
         }
@@ -668,6 +693,9 @@ impl Game {
                 Actor::Phil => NO_STREAM_START.into(),
                 Actor::User(_) => NO_STREAM_ASK.into(),
             });
+        }
+        if state.waiting_for_db {
+            return Err(WAITING_FOR_DB.into());
         }
         if Self::unresolved(&state) >= MAX_UNRESOLVED {
             return Err(format!(
@@ -1293,6 +1321,9 @@ impl Game {
     pub fn password_link(&self, username: &str) -> Result<String, String> {
         let name_key = {
             let state = self.state.lock().unwrap();
+            if state.waiting_for_db {
+                return Err(WAITING_FOR_DB.into());
+            }
             fold(
                 &state
                     .accounts

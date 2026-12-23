@@ -123,7 +123,11 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
     let tunnel = net::tunnel::Tunnel::start(settings.clone(), http.clone());
     let dyndns = net::dyndns::DynDns::start(settings.clone(), http.clone());
 
-    let (db, snapshot) = hosted::open(&settings).await?;
+    let hosted::Opened {
+        db,
+        snapshot,
+        from_cache,
+    } = hosted::open(&settings).await?;
     tracing::info!(
         "data: {}",
         if db.is_hosted() {
@@ -140,6 +144,9 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
     wrapped::take_exits(&db, &settings.data_dir());
     let sessions = Arc::new(Sessions::open(db.clone(), snapshot.sessions.clone()));
     let game = game::Game::open(db.clone(), snapshot, Some(settings.clone()));
+    if from_cache {
+        game.wait_for_database();
+    }
     hosted::publish_site(settings.clone());
     hosted::start(db, game.clone(), sessions.clone(), settings.clone());
     {
@@ -231,7 +238,12 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
     tokio::task::spawn_blocking(move || registry.stop_all()).await?;
     // Hosted mode: send what D1 doesn't have yet (the rest waits in a file).
     if let Some(db) = db::current().filter(|db| db.is_hosted()) {
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), db.flush()).await;
+        let data_dir = settings.data_dir();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            hosted::shutdown(&db, &data_dir),
+        )
+        .await;
     }
     tracing::info!("only-phil stopped");
     served?;
