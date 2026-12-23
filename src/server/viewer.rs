@@ -20,7 +20,7 @@ use super::AppState;
 use super::assets;
 use crate::auth::{self, SESSION_COOKIE};
 use crate::config::{Transport, WebAccess};
-use crate::game::{ACCOUNT_COOKIE, Actor, LOGIN_IDLE_SECS, LoginFailure};
+use crate::game::{ACCOUNT_COOKIE, Actor, LOGIN_IDLE_SECS, WRONG_LOGIN};
 use crate::media::PausedStreams;
 use crate::transport::cloudflare::RelayHandle;
 use crate::transport::direct::ViewerId;
@@ -39,7 +39,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/account/opt-out", post(set_opt_out))
         .route("/api/account/gift", post(gift))
         .route("/api/accounts/names", get(account_names))
-        .route("/api/account/password", post(set_own_password))
         .route("/api/account/notices", post(take_notices))
         .route("/api/password-link", post(password_link))
         .route("/api/password-link/use", post(use_password_link))
@@ -672,18 +671,14 @@ async fn account_login(
         return too_many(wait);
     }
     let game = state.game.clone();
-    let result = tokio::task::spawn_blocking(move || game.login(&req.username, &req.password))
+    let token = tokio::task::spawn_blocking(move || game.login(&req.username, &req.password))
         .await
-        .unwrap_or(Err(LoginFailure::Wrong));
-    let token = match result {
-        Ok(token) => token,
-        // "Needs a new password" counts as a failed attempt too, so nobody
-        // can list such accounts faster than they could guess passwords.
-        Err(failure) => {
-            state.sessions.limiter.failed(client, Instant::now());
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            return fail(StatusCode::UNAUTHORIZED, failure.message());
-        }
+        .ok()
+        .flatten();
+    let Some(token) = token else {
+        state.sessions.limiter.failed(client, Instant::now());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        return fail(StatusCode::UNAUTHORIZED, WRONG_LOGIN);
     };
     state.sessions.limiter.succeeded(client);
     let user = state.game.user_of_token(&token);
@@ -762,37 +757,6 @@ fn respond<T: serde::Serialize>(result: Result<T, String>) -> Response {
     match result {
         Ok(value) => Json(json!({ "ok": true, "result": value })).into_response(),
         Err(message) => fail(StatusCode::BAD_REQUEST, &message),
-    }
-}
-
-#[derive(Deserialize)]
-struct NewPassword {
-    password: String,
-}
-
-/// A friend still logged in on an account without a password sets one.
-async fn set_own_password(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(req): Json<NewPassword>,
-) -> Response {
-    let user = match require_account(&state, &headers) {
-        Ok(user) => user,
-        Err(response) => return response,
-    };
-    if !state.game.needs_password(&user) {
-        return fail(
-            StatusCode::BAD_REQUEST,
-            "Your account has a password already.",
-        );
-    }
-    let game = state.game.clone();
-    let name = user.clone();
-    let result = tokio::task::spawn_blocking(move || game.set_password(&name, &req.password)).await;
-    match result {
-        Ok(Ok(token)) => logged_in_to(&state, &headers, token, Some(user)),
-        Ok(Err(message)) => fail(StatusCode::BAD_REQUEST, &message),
-        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
 }
 

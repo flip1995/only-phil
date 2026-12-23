@@ -125,10 +125,8 @@ between friends (from, to, amount, optional message, time; amounts are
 unsigned, so a gift can't take points). Account logins share the viewer
 login's guessing limit.
 
-Passwords: Phil never sets or sees a friend's password. An account without a
-password (`hash = ''`) answers "needs a new password" on login. A friend still logged in sets one from the page
-(`POST /api/account/password`, only while the hash is empty); otherwise Phil's
-**Password link** creates a one-time token (only its SHA-256 in
+Passwords: Phil never sets or sees a friend's password. For a forgotten one,
+Phil's **Password link** creates a one-time token (only its SHA-256 in
 `password_links`, 7 days, a new link replaces the old one) for `/password#<token>`,
 where the friend sets the password (`POST /api/password-link/use`, no viewer
 login needed: the link is the secret). Setting a password ends the account's
@@ -176,7 +174,7 @@ paths. A new only-phil version uploads its Worker on the next start.
 The Worker first passes every request through to the PC. On 530 (Tunnel
 down) or 502–504 it answers from D1 itself, unless `site.active` isn't `1`
 (hosting off again): then only a "PC is off" page. Offline it handles the
-viewer login, account create/login/logout, the set-password prompt, password
+viewer login, account create/login/logout, password
 links, gifts (guarded `UPDATE … WHERE points >= ?` so a balance never goes
 below 0, plus a notice row and a Wrapped `gift` line with `src = 'worker'`),
 waiting notices, read-only predictions and Wrapped from `wrapped_cache`. Every

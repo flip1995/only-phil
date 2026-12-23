@@ -2,7 +2,6 @@
   "_about": "Account rules that exist twice: in Rust (src/game, src/auth) and in the Worker (worker.js). Both test suites check every case here.",
   "messages": {
     "wrong_login": "Wrong name or password.",
-    "needs_password": "This account needs a new password: ask Phil for a password link.",
     "link_invalid": "This link doesn't work (any more). Ask Phil for a new one.",
     "short_password": "Use at least 4 characters for the password."
   },

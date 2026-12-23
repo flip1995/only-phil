@@ -20,7 +20,6 @@ type Prediction = {
 };
 type User = {
   username: string;
-  needs_password: boolean;
   points: number;
   blocked: boolean;
   opted_out: boolean;
@@ -468,7 +467,6 @@ function userRow(u: User): HTMLElement {
       el("span", { className: `dot${u.online ? " online" : ""}`, title: u.online ? "Watching now" : "Not here" }),
       u.username,
       u.opted_out ? el("small", { className: "hint" }, " (predictions hidden)") : "",
-      u.needs_password ? el("small", { className: "hint" }, " (needs a new password: send a password link)") : "",
     ),
     el("td", {}, stars(u.points)),
     el("td", {}, mayAsk),

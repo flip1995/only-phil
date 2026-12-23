@@ -8,8 +8,6 @@ import { post } from "./login";
 
 export type AccountView = {
   username: string;
-  /** The account has no password yet. */
-  needs_password: boolean;
   points: number;
   opted_out: boolean;
   blocked: boolean;
@@ -66,7 +64,6 @@ export class GameUi {
   private menuError = "";
   /** Notices that waited were fetched for this account. */
   private noticesFor = "";
-  private passwordAsked = false;
 
   /** `offline`: Phil's PC is off (the hosted site): no betting, no new predictions. */
   constructor(private offline = false) {
@@ -81,10 +78,6 @@ export class GameUi {
       this.noticesFor = account.username;
       this.fetchNotices();
     }
-    if (account?.needs_password && !this.passwordAsked) {
-      this.passwordAsked = true;
-      this.openPasswordDialog(account);
-    }
   }
 
   /** Notices that waited (e.g. gifts while Phil's PC was off), shown once. */
@@ -95,46 +88,6 @@ export class GameUi {
     } catch {
       // Not important enough to bother anyone.
     }
-  }
-
-  /** An account without a password: the friend sets one. */
-  private openPasswordDialog(a: AccountView) {
-    const password = el("input", {
-      type: "password",
-      placeholder: "New password (at least 4 characters)",
-      autocomplete: "new-password",
-      required: true,
-    });
-    const error = el("p", { className: "error" });
-    const later = el("button", { type: "button" }, "Later");
-    const form = el(
-      "form",
-      { className: "dialog-box" },
-      el("h3", {}, "Set a new password for your account"),
-      el(
-        "p",
-        { className: "hint" },
-        `only-phil was updated and your account "${a.username}" needs a new password. Only you know it; Phil doesn't.`,
-      ),
-      password,
-      el("div", { className: "row dialog-actions" }, later, el("button", { className: "primary", type: "submit" }, "Save")),
-      error,
-    );
-    const dialog = el("div", { className: "dialog" }, form);
-    later.addEventListener("click", () => dialog.remove());
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      try {
-        const { account } = await post<{ account: AccountView | null }>("/api/account/password", { password: password.value });
-        dialog.remove();
-        this.setAccount(account);
-        this.notice("Password saved.");
-      } catch (err) {
-        error.textContent = (err as Error).message;
-      }
-    });
-    document.body.append(dialog);
-    password.focus();
   }
 
   setPredictions(predictions: PredictionView[]) {
@@ -258,15 +211,9 @@ export class GameUi {
       await post("/api/account/logout").catch(() => undefined);
       this.setAccount(null);
     });
-    const setPassword = el("button", { className: "primary" }, "Set a new password");
-    setPassword.addEventListener("click", () => {
-      this.menu.open = false;
-      this.openPasswordDialog(a);
-    });
     if (this.offline) {
       return [
         el("div", { className: "account-points" }, el("strong", {}, stars(a.points)), el("span", { className: "hint" }, ` · ${a.username}`)),
-        ...(a.needs_password ? [setPassword] : []),
         el("p", { className: "hint" }, "Phil's PC is off: points and predictions wait for the next stream."),
         gift,
         logout,
@@ -274,7 +221,6 @@ export class GameUi {
     }
     return [
       el("div", { className: "account-points" }, el("strong", {}, stars(a.points)), el("span", { className: "hint" }, ` · ${a.username}`)),
-      ...(a.needs_password ? [setPassword] : []),
       el("p", { className: "hint" }, "100 ★ for every 5 minutes you watch a stream."),
       el("label", { className: "row" }, show, "Show predictions"),
       ...(a.opted_out ? [el("p", { className: "hint" }, "Points keep counting while predictions are hidden.")] : []),

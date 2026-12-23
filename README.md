@@ -43,11 +43,9 @@ watching, and while you watch (a stream open, not paused) you collect
 100 ★ every 5 minutes. Your account and points are kept by only-phil; only a
 hash of your password is stored.
 
-**New password.** Accounts from before only-phil 2.0 need a new password. If
-you're still logged in, the page asks you for one. Otherwise ask Phil for a
-**password link**: it opens a page where you set the password yourself (Phil
-never sees it). The link works once, for 7 days. It also helps if you forgot
-your password.
+**Forgot your password?** Ask Phil for a **password link**: it opens a page
+where you set a new password yourself (Phil never sees it). The link works
+once, for 7 days.
 
 **Predictions.** Phil can start a multiple-choice prediction. It shows up at the
 bottom left: pick an answer and bet some of your points. When Phil picks the
@@ -328,7 +326,7 @@ While your PC is on, nothing changes for friends: the Worker passes everything
 through. While it's off, the site still lets friends:
 
 - log in with the viewer password, create an account or log in to it,
-  set a new password (prompt or password link);
+  set a new password with a password link;
 - gift points (the friend gets a notice on their next visit);
 - see their points, the open predictions (no betting) and Wrapped.
 
@@ -413,7 +411,6 @@ right now", and the page reloads by itself every 30 seconds.
 | "Install Google Chrome to use browser streams" | Install Google Chrome ([step 3](#3-install-google-chrome)) and try again. |
 | only-phil shows "couldn't start" | The message names the problem and the settings file. A damaged settings file is renamed to `settings.toml.broken`, and only-phil starts with default settings. |
 | "Too many attempts, try again in …" on the login page | Someone entered a wrong password 5 times. Wait the time shown, then use the right password. |
-| A friend sees "This account needs a new password" | The account has no password yet. Click **Password link** next to them under **Users** and send them the link. |
 | **Hosting** says it can't reach D1 | Check your internet. only-phil keeps the changes and sends them once D1 answers. If it says the token lacks permissions, create a new token with the four permissions above and set up hosting again. |
 
 ### Self-test

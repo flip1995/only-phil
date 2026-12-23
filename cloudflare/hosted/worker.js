@@ -31,11 +31,9 @@ const MESSAGES = {
   wrongPassword: "Wrong password.",
   noViewerPassword: "Phil hasn't set a password yet.",
   wrongLogin: "Wrong name or password.",
-  needsPassword: "This account needs a new password: ask Phil for a password link.",
   linkInvalid: "This link doesn't work (any more). Ask Phil for a new one.",
   shortPassword: `Use at least ${MIN_PASSWORD_CHARS} characters for the password.`,
   logInFirst: "Log in to your account first.",
-  hasPassword: "Your account has a password already.",
   wholeNumber: "Enter a whole number of points, 1 or more.",
   giftAtLeastOne: "Gift at least 1 ★.",
   noFriend: "There's no friend with that name.",
@@ -153,7 +151,6 @@ async function api(request, url, db, site) {
   if (method === "GET" && path === "/api/wrapped") return wrapped(db, site, url, account);
 
   if (!account) return json({ error: MESSAGES.logInFirst }, 401);
-  if (method === "POST" && path === "/api/account/password") return setOwnPassword(db, account, body);
   if (method === "POST" && path === "/api/account/gift") return gift(db, site, account, body);
   if (method === "GET" && path === "/api/accounts/names") {
     const { results } = await db.prepare("SELECT username FROM accounts WHERE name_key <> ?1 ORDER BY name_key").bind(account.name_key).all();
@@ -249,7 +246,6 @@ async function accountOf(db, token) {
 function view(a) {
   return {
     username: a.username,
-    needs_password: !a.hash,
     points: a.points,
     opted_out: !!a.opted_out,
     blocked: !!a.blocked,
@@ -336,12 +332,6 @@ async function accountLogin(db, ip, body) {
   const wait = await mustWait(db, ip);
   if (wait) return tooMany(wait);
   const row = await db.prepare("SELECT * FROM accounts WHERE name_key = ?1").bind(fold(body.username ?? "")).first();
-  if (row && !row.hash) {
-    // Counts as a failed attempt, so nobody can list such accounts faster
-    // than they could guess passwords.
-    await failed(db, ip);
-    return json({ error: MESSAGES.needsPassword }, 401);
-  }
   if (!row || !(await verifyPassword(String(body.password ?? ""), row.hash))) {
     await failed(db, ip);
     return json({ error: MESSAGES.wrongLogin }, 401);
@@ -363,16 +353,6 @@ async function setPassword(db, nameKey, password, extra = []) {
     bump(db),
   ]);
   return token;
-}
-
-/** A friend still logged in on an account without a password sets one. */
-async function setOwnPassword(db, account, body) {
-  if (account.hash) return json({ error: MESSAGES.hasPassword }, 400);
-  const problem = passwordProblem(body.password);
-  if (problem) return json({ error: problem }, 400);
-  const token = await setPassword(db, account.name_key, String(body.password));
-  const row = await db.prepare("SELECT * FROM accounts WHERE name_key = ?1").bind(account.name_key).first();
-  return loggedIn(db, row, token);
 }
 
 async function linkAccount(db, token) {

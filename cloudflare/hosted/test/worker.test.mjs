@@ -276,24 +276,16 @@ test("a gift that fails halfway gives the points back", async () => {
   }
 });
 
-test("accounts without a password: prompt and password link", async () => {
+test("an account without a password can't log in; a password link sets one", async () => {
   const { mf, db } = await setup();
   try {
     await db.prepare("INSERT INTO accounts (name_key, username, hash, points) VALUES ('max', 'Max', '', 300)").run();
-    await db.prepare("INSERT INTO logins (token_hash, name_key, last_used) VALUES (?1, 'max', ?2)").bind(sha256("old-cookie"), Math.floor(Date.now() / 1000)).run();
     const b = await loggedIn(mf);
     const m = vectors.messages;
-    assert.equal((await b.call("/api/account/login", { username: "max", password: "x" })).json.error, m.needs_password);
-    // Counts as a failed attempt (no fast listing of such accounts).
-    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM login_failures").first()).n, 1);
-    b.jar.op_account = "old-cookie";
-    assert.equal((await b.call("/api/account")).json.account.needs_password, true);
-    assert.equal((await b.call("/api/account/password", { password: "abc" })).json.error, m.short_password);
-    const set = await b.call("/api/account/password", { password: "secret1" });
-    assert.equal(set.json.account.needs_password, false);
-    assert.notEqual(b.jar.op_account, "old-cookie");
-    assert.equal((await b.call("/api/account/password", { password: "other1" })).json.error, "Your account has a password already.");
-    assert.equal((await b.call("/api/account/login", { username: "max", password: "secret1" })).status, 200);
+    for (const password of ["", "x"]) {
+      assert.equal((await b.call("/api/account/login", { username: "max", password })).json.error, m.wrong_login);
+    }
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM login_failures").first()).n, 2);
 
     // A password link from Phil: no viewer login needed, one use.
     const link = "a".repeat(64);

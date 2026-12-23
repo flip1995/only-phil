@@ -9,9 +9,8 @@
 //! Friends can also gift each other points; every gift is kept for Phil.
 //!
 //! Everything is kept in memory and saved to the database ([`crate::db`])
-//! after every change. Passwords are PBKDF2 hashes ([`crate::auth`]);
-//! an account without one gets it from its friend (a password link from
-//! Phil, or the prompt while still logged in).
+//! after every change. Passwords are PBKDF2 hashes ([`crate::auth`]); a
+//! forgotten one is replaced through a password link from Phil.
 //!
 //! Predictions only run during streams: starting one and betting need a
 //! running stream, and when the last stream stops, betting closes (as if
@@ -139,8 +138,6 @@ fn clean_message(raw: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AccountView {
     pub username: String,
-    /// The account has no password: the page asks for one.
-    pub needs_password: bool,
     pub points: u64,
     pub opted_out: bool,
     pub blocked: bool,
@@ -186,8 +183,6 @@ pub struct MyBet {
 #[derive(Debug, Clone, Serialize)]
 pub struct UserRow {
     pub username: String,
-    /// No password yet: send a password link.
-    pub needs_password: bool,
     pub points: u64,
     pub blocked: bool,
     pub opted_out: bool,
@@ -239,26 +234,8 @@ struct GameState {
     waiting_for_db: bool,
 }
 
-/// Why an account login failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoginFailure {
-    Wrong,
-    /// The account has no password yet.
-    NeedsPassword,
-}
-
-impl LoginFailure {
-    pub fn message(self) -> &'static str {
-        match self {
-            LoginFailure::Wrong => WRONG_LOGIN,
-            LoginFailure::NeedsPassword => NEEDS_PASSWORD,
-        }
-    }
-}
-
 /// Messages the Worker shows too (cloudflare/hosted/test-vectors.json).
 pub const WRONG_LOGIN: &str = "Wrong name or password.";
-pub const NEEDS_PASSWORD: &str = "This account needs a new password: ask Phil for a password link.";
 pub const LINK_INVALID: &str = "This link doesn't work (any more). Ask Phil for a new one.";
 /// While hosted mode runs from an earlier run's copy (see `waiting_for_db`).
 pub const WAITING_FOR_DB: &str = "Waiting for the database: try again in a moment.";
@@ -490,25 +467,23 @@ impl Game {
         token
     }
 
-    /// Checks a password and logs the account in. Returns the login token.
-    /// Slow (hashing): call from a blocking task.
-    pub fn login(&self, username: &str, password: &str) -> Result<String, LoginFailure> {
+    /// Checks a password and logs the account in. Returns the login token
+    /// (`None`: wrong name or password; an account without a password never
+    /// matches). Slow (hashing): call from a blocking task.
+    pub fn login(&self, username: &str, password: &str) -> Option<String> {
         let (name, hash) = {
             let state = self.state.lock().unwrap();
-            let account = state.accounts.find(username).ok_or(LoginFailure::Wrong)?;
+            let account = state.accounts.find(username)?;
             (account.username.clone(), account.hash.clone())
         };
-        if hash.is_empty() {
-            return Err(LoginFailure::NeedsPassword);
-        }
         if !crate::auth::verify_password(password, &hash) {
-            return Err(LoginFailure::Wrong);
+            return None;
         }
         let mut state = self.state.lock().unwrap();
-        state.accounts.find(&name).ok_or(LoginFailure::Wrong)?;
+        state.accounts.find(&name)?;
         let token = Self::add_login(&mut state, &name);
         self.save_accounts(&mut state);
-        Ok(token)
+        Some(token)
     }
 
     pub fn logout(&self, token: &str) {
@@ -567,7 +542,6 @@ impl Game {
         let buy_hint = Self::buy_problem(&state, account);
         Some(AccountView {
             username: account.username.clone(),
-            needs_password: account.hash.is_empty(),
             points: account.points,
             opted_out: account.opted_out,
             blocked: account.blocked_from_creating,
@@ -1185,7 +1159,6 @@ impl Game {
             .iter()
             .map(|a| UserRow {
                 username: a.username.clone(),
-                needs_password: a.hash.is_empty(),
                 points: a.points,
                 blocked: a.blocked_from_creating,
                 opted_out: a.opted_out,
@@ -1284,9 +1257,8 @@ impl Game {
         Ok(())
     }
 
-    /// Sets the account's password (the friend's own choice: from the
-    /// prompt while still logged in, or a password link), logs it out
-    /// everywhere else and returns a new login token. Slow (hashing).
+    /// Sets the account's password (the friend's own choice, through a
+    /// password link), logs it out everywhere else and returns a new login token. Slow (hashing).
     pub fn set_password(&self, username: &str, password: &str) -> Result<String, String> {
         if password.chars().count() < crate::auth::MIN_PASSWORD_CHARS {
             return Err(short_password());
@@ -1390,15 +1362,6 @@ impl Game {
             token_hash(token)
         )]);
         Ok((name, login))
-    }
-
-    /// Whether this account has no password yet.
-    pub fn needs_password(&self, username: &str) -> bool {
-        let state = self.state.lock().unwrap();
-        state
-            .accounts
-            .find(username)
-            .is_some_and(|a| a.hash.is_empty())
     }
 
     /// Notices that waited for this friend (gifts while the PC was off),
@@ -1609,8 +1572,8 @@ mod tests {
             game.create_account("Anna", "abc").is_err(),
             "password too short"
         );
-        assert_eq!(game.login("MAX", "wrong"), Err(LoginFailure::Wrong));
-        assert_eq!(game.login("Nobody", "pass1"), Err(LoginFailure::Wrong));
+        assert_eq!(game.login("MAX", "wrong"), None);
+        assert_eq!(game.login("Nobody", "pass1"), None);
         let second = game.login("MAX", "pass1").unwrap();
         assert_ne!(token, second);
         game.logout(&token);
@@ -1649,7 +1612,6 @@ mod tests {
                 .unwrap();
         let m = &v["messages"];
         assert_eq!(m["wrong_login"], WRONG_LOGIN);
-        assert_eq!(m["needs_password"], NEEDS_PASSWORD);
         assert_eq!(m["link_invalid"], LINK_INVALID);
         assert_eq!(m["short_password"], short_password());
         for case in v["usernames"].as_array().unwrap() {
@@ -1698,38 +1660,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accounts_without_a_password_get_one_by_link_or_prompt() {
+    async fn password_links_set_a_password() {
         let (game, db) = game().await;
-        // No hash, still logged in somewhere.
-        db.push(vec![
-            sql!("INSERT INTO accounts (name_key, username, hash, points) VALUES ('max', 'Max', '', 300)"),
-            sql!(
-                "INSERT INTO logins (token_hash, name_key, last_used) VALUES (?1, 'max', CAST(?2 AS INTEGER))",
-                token_hash("old-cookie"),
-                now()
-            ),
-        ]);
+        // An account without a password (hash empty) can't log in, but a
+        // password link gives it one.
+        db.push(vec![sql!(
+            "INSERT INTO accounts (name_key, username, hash, points) VALUES ('max', 'Max', '', 300)"
+        )]);
         let game = {
             drop(game);
             reopen(&db).await
         };
-        assert_eq!(game.login("max", ""), Err(LoginFailure::NeedsPassword));
-        assert_eq!(
-            game.login("max", "anything"),
-            Err(LoginFailure::NeedsPassword)
-        );
-        assert!(game.view("Max").unwrap().needs_password);
-        // Still logged in: the friend sets it right there.
-        assert_eq!(game.user_of_token("old-cookie").as_deref(), Some("Max"));
-        assert!(game.set_password("Max", "abc").is_err(), "too short");
-        let fresh = game.set_password("Max", "secret1").unwrap();
-        assert!(
-            game.user_of_token("old-cookie").is_none(),
-            "other logins end"
-        );
-        assert_eq!(game.user_of_token(&fresh).as_deref(), Some("Max"));
-        assert!(!game.view("Max").unwrap().needs_password);
-        assert!(game.login("max", "secret1").is_ok());
+        assert_eq!(game.login("max", ""), None);
+        assert_eq!(game.login("max", "anything"), None);
+        let link = game.password_link("max").unwrap();
+        game.use_password_link(&link, "secret1").await.unwrap();
+        assert!(game.login("max", "secret1").is_some());
 
         // A password link: one use, the newest link only.
         let first = game.password_link("max").unwrap();
@@ -1743,8 +1689,8 @@ mod tests {
         let (name, login) = game.use_password_link(&link, "newpass").await.unwrap();
         assert_eq!(name, "Max");
         assert_eq!(game.user_of_token(&login).as_deref(), Some("Max"));
-        assert!(game.login("max", "secret1").is_err());
-        assert!(game.login("max", "newpass").is_ok());
+        assert!(game.login("max", "secret1").is_none());
+        assert!(game.login("max", "newpass").is_some());
         assert_eq!(
             game.use_password_link(&link, "again1").await.unwrap_err(),
             LINK_INVALID
