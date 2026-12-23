@@ -164,6 +164,7 @@ export class GameUi {
     const body = el("div", { className: "menu-body account-body" }, ...(a ? this.accountBody(a) : this.loginBody()));
     this.menu.replaceChildren(summary, body);
     this.menu.open = open;
+    placeMenu(this.menu);
   }
 
   private loginBody(): HTMLElement[] {
@@ -611,4 +612,19 @@ export class GameUi {
     }
     this.renderPredictions();
   }
+}
+
+/** Keeps an open menu inside the window. Menus hang from the right edge of
+ * their button, which runs off the left side when the button sits far left
+ * (e.g. the account menu while Phil's PC is off). */
+export function placeMenu(menu: HTMLDetailsElement) {
+  const body = menu.querySelector<HTMLElement>(":scope > .menu-body");
+  if (!menu.open || !body) return;
+  body.style.transform = "";
+  const margin = 8;
+  const rect = body.getBoundingClientRect();
+  let shift = 0;
+  if (rect.left < margin) shift = margin - rect.left;
+  else if (rect.right > window.innerWidth - margin) shift = window.innerWidth - margin - rect.right;
+  if (shift) body.style.transform = `translateX(${Math.round(shift)}px)`;
 }

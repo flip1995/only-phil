@@ -10,7 +10,7 @@ import {
   type IWatermarkRenderer,
 } from "dockview-core";
 import "./generated/dockview.css";
-import { GameUi, type AccountView, type PredictionView } from "./game";
+import { GameUi, placeMenu, type AccountView, type PredictionView } from "./game";
 import { showLogin as loginForm, showPasswordLink } from "./login";
 import { Stats } from "./stats";
 import "./style.css";
@@ -962,4 +962,16 @@ class Watermark implements IWatermarkRenderer {
   }
 }
 
+/** Keeps every opened menu inside the window (see `placeMenu`). */
+function keepMenusOnScreen() {
+  document.addEventListener(
+    "toggle",
+    (event) => {
+      if (event.target instanceof HTMLDetailsElement) placeMenu(event.target);
+    },
+    true,
+  );
+}
+
+keepMenusOnScreen();
 main();
