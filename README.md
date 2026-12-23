@@ -40,13 +40,20 @@ is the cause. **Export JSON** saves the numbers to send to Phil.
 **Account and points (optional).** Under **Account ▾** at the top, create an
 account with a name and password (or log in to it). Phil then sees who is
 watching, and while you watch (a stream open, not paused) you collect
-100 ★ every 5 minutes. Your account and points stay on Phil's PC; only a hash
-of your password is stored.
+100 ★ every 5 minutes. Your account and points are kept by only-phil; only a
+hash of your password is stored.
+
+**New password.** Accounts from before only-phil 2.0 need a new password. If
+you're still logged in, the page asks you for one. Otherwise ask Phil for a
+**password link**: it opens a page where you set the password yourself (Phil
+never sees it). The link works once, for 7 days. It also helps if you forgot
+your password.
 
 **Predictions.** Phil can ask a multiple-choice question. It shows up at the
 bottom left: pick an answer and bet some of your points. When Phil picks the
 right answer, everybody who picked it shares all the points bet, by how much
-they bet. If nobody picked it, all points bet are lost. For 1,000 ★ you
+they bet. If nobody picked it, all points bet are lost. Questions only run
+during streams: betting closes when the last stream ends. For 1,000 ★ you
 can **Ask a question** yourself: the 1,000 ★ become your bet on your own answer,
 and you close betting and pick the winner. Don't want them? Untick **Show
 predictions** in the Account menu; you still collect points.
@@ -58,6 +65,11 @@ notice. You can't take a gift back; Phil sees every gift.
 **Wrapped** (at `/wrapped`, or the button at the top if Phil turned it on)
 looks back at Phil's year: hours streamed, top streams, peak night, who watched
 the most. Logged in to your account, you also see your own year and points.
+
+**While Phil's PC is off** (only if Phil set up [hosting](#optional-hosting-on-cloudflare-pc-can-be-off)),
+the page still lets you log in, create an account, gift points and see your
+points, predictions and Wrapped. Gifts you got meanwhile show up as a notice
+the next time you visit.
 
 ---
 
@@ -140,7 +152,9 @@ what works and what is still missing.
 #### 6. Set the viewer password
 
 In the control panel, under **Viewer password**, enter the password for your
-friends (at least 4 characters) and click **Save password**.
+friends (at least 4 characters) and click **Save password**. (Coming from
+only-phil 1.x? Set it again: 2.0 stores passwords differently. Friends who
+are logged in stay logged in.)
 
 Friends stay logged in, also when only-phil restarts. Changing the password
 logs out everyone. After 5 wrong passwords, a visitor has to wait (30
@@ -193,27 +207,33 @@ Friends can create accounts on the viewer page and collect points while they
 watch. Under **Predictions** in the control panel you start a multiple-choice
 question (2 to 6 answers), close betting, and pick the winning answer; the
 winners share the pot by stake. **Cancel** gives everybody their points back.
-At most 3 questions run at once.
+At most 3 questions run at once. Questions need a running stream: without one,
+**Start prediction** is off, and when the last stream stops, betting closes on
+every open question (you can still resolve or cancel them any time).
 
 Friends can also buy a question for 1,000 ★ and resolve it themselves. If
 someone abuses that, **Refund** under **History** undoes a resolved question
 (stakes back, winnings taken back, never below 0), and under **Users** you can
-untick **May ask** for them, set a new password, or delete the account.
+untick **May ask** for them or delete the account. **Password link** makes a
+one-time link (7 days) for a friend who needs a new password (accounts from
+1.x, or a forgotten password): send it to them, they set the password
+themselves. You never see or set friends' passwords.
 **Give** adds points to a friend's account (a minus takes some away, never
 below 0); they get a notice. **Gifts** lists every gift between friends and
 every **Give** (as "Dashboard"); if a gift looks like abuse (e.g. points
 farmed on a second account), take them back with **Give** and a minus.
 
-Accounts and points are in `%LOCALAPPDATA%\only-phil\accounts.json` (passwords
-only as hashes), every question ever in `predictions.json` and every gift in
-`gifts.json` next to it.
+Everything (accounts, points, every question and gift, logins, Wrapped) is in
+one SQLite file, `%LOCALAPPDATA%\only-phil\only-phil.sqlite` (passwords and
+login cookies only as hashes), or in Cloudflare D1 with
+[hosting](#optional-hosting-on-cloudflare-pc-can-be-off).
 
 #### Wrapped: your year in numbers
 
 While you stream, only-phil writes one small line per minute: what is streamed
 (the stream's name, else the app or site, never window titles) and who watches
-(by account), plus points and predictions. It stays on your PC in
-`%LOCALAPPDATA%\only-phil\wrapped`, one file per year (a few MB).
+(by account), plus points and predictions. It is kept with only-phil's other
+data (a few MB per year).
 `/wrapped` on the viewer page turns it into a slideshow for you and your
 friends.
 
@@ -299,7 +319,62 @@ The **Traffic this month** box shows your usage. Cloudflare reports it a few
 minutes late. As a second safety net, set a budget alert in Cloudflare under
 **Manage Account → Billing → Billable Usage**.
 
+### Optional: hosting on Cloudflare (PC can be off)
+
+Your friends' accounts, points, gifts and Wrapped normally live on your PC, so
+the site is gone while the PC is off. With hosting, only-phil keeps them in
+**Cloudflare D1** (a database) and puts a small **Worker** on your site's
+address. Both are on Cloudflare's free plan. Streams still need your PC.
+
+While your PC is on, nothing changes for friends: the Worker passes everything
+through. While it's off, the site still lets friends:
+
+- log in with the viewer password, create an account or log in to it,
+  set a new password (prompt or password link);
+- gift points (the friend gets a notice on their next visit);
+- see their points, the open questions (no betting) and Wrapped.
+
+**Set up** (Cloudflare Tunnel; about 5 minutes):
+
+1. Create an API token under [**My Profile → API Tokens**](https://dash.cloudflare.com/profile/api-tokens)
+   → **Create Token** → **Create Custom Token** with these permissions:
+   - Account · **D1** · Edit
+   - Account · **Workers Scripts** · Edit
+   - Zone · **Workers Routes** · Edit
+   - Zone · **Zone** · Read
+
+   Under **Zone Resources**, pick your domain. Click **Continue to summary** →
+   **Create Token** and copy it.
+2. In the control panel, under **Hosting**, enter your site's address
+   (e.g. `stream.example.com`), your **Account ID** (in the Cloudflare
+   dashboard under **Account details**) and the token. Click **Set up hosting**.
+
+only-phil then creates the database `only-phil`, copies all your data into it,
+uploads the Worker `only-phil` with the pages, and adds two routes:
+`stream.example.com/*` (the Worker) and `stream.example.com/api/ws*` (straight
+to your PC, for streams). A route of the old "PC is off" Worker on your address
+is switched to the new Worker; you can delete the old Worker afterwards. When
+you update only-phil, it uploads the matching Worker by itself on the next
+start.
+
+**Back to local:** **Back to local** under **Hosting** copies everything from
+D1 to `only-phil.sqlite` and keeps the data on your PC again. The Worker stays,
+but only shows the "PC is off" page. You can set up hosting again any time.
+
+**Free plan limits:** 100,000 Worker requests and 100,000 D1 rows written per
+day, 5 million rows read, 5 GB stored. A typical evening (5 friends, 4 hours)
+writes about 2,000 rows; the PC checks D1 every 30 seconds (about 3,000 reads a
+day) and keeps what it read in memory. Logins while your PC is off use some
+extra Worker CPU (password hashing); with many logins at once, a few may fail
+on the free plan. Try again a moment later.
+
+If your PC can't reach D1 (no internet), only-phil keeps working with its last
+copy and sends the changes once D1 is back.
+
 ### Optional: a page for when your PC is off
+
+Not needed with [hosting](#optional-hosting-on-cloudflare-pc-can-be-off),
+which includes it.
 
 When you share the link in Discord or another chat, it shows a preview with
 the logo. While your PC is off, Cloudflare can't reach it, so there is no
@@ -340,6 +415,8 @@ right now", and the page reloads by itself every 30 seconds.
 | "Install Google Chrome to use browser streams" | Install Google Chrome ([step 3](#3-install-google-chrome)) and try again. |
 | only-phil shows "couldn't start" | The message names the problem and the settings file. A damaged settings file is renamed to `settings.toml.broken`, and only-phil starts with default settings. |
 | "Too many attempts, try again in …" on the login page | Someone entered a wrong password 5 times. Wait the time shown, then use the right password. |
+| A friend sees "This account needs a new password" | Their account is from only-phil 1.x. Click **Password link** next to them under **Users** and send them the link. |
+| **Hosting** says it can't reach D1 | Check your internet. only-phil keeps the changes and sends them once D1 answers. If it says the token lacks permissions, create a new token with the four permissions above and set up hosting again. |
 
 ### Self-test
 
@@ -357,6 +434,19 @@ The self-test checks that per-app sound and "mute for me" work on your PC.
 4. The result says **PASS** or **FAIL**. It is also saved as
    `selftest-audio.txt` in `%LOCALAPPDATA%\only-phil`.
 
+### Upgrading from only-phil 1.x
+
+only-phil 2.0 keeps its data in `only-phil.sqlite` instead of the JSON files
+(`accounts.json`, `predictions.json`, `gifts.json`, `viewer-logins.json`,
+`wrapped\*.jsonl`). A one-time tool brings them over: it is on the
+`json-import` branch (`only-phil import-json`; see that branch's README). Run it
+once before starting 2.0 for the first time. Afterwards:
+
+- set the viewer password again (Control panel → **Viewer password**);
+  friends who are logged in stay logged in;
+- friends set new account passwords themselves: logged-in friends get asked,
+  everyone else gets a **Password link** from you.
+
 ---
 
 ## Development
@@ -373,9 +463,24 @@ On Linux and macOS, only-phil streams test patterns instead of windows, so you
 can try everything except capture without Windows. For live reload of the web
 pages, run `npm run dev` in `web/`.
 
-CI (GitHub Actions, Windows) checks formatting, runs clippy and the tests, and
-uploads `only-phil.exe` and its debug symbols (`only_phil.pdb`) as a build
-artifact.
+The hosted-mode Worker has its own tests in the Workers runtime (Miniflare):
+
+```sh
+cd cloudflare/hosted && npm ci && npm test
+```
+
+Rules that exist in both Rust and the Worker (names, passwords, gifts, the
+messages) are checked against the same cases in
+`cloudflare/hosted/test-vectors.json`.
+
+CI (GitHub Actions, Windows) checks formatting, runs clippy and the tests
+(Rust and Worker), and uploads `only-phil.exe` and its debug symbols
+(`only_phil.pdb`) as a build artifact.
+
+`cargo check --target x86_64-pc-windows-msvc --no-default-features` checks the
+Windows code from Linux without a C compiler for Windows: it leaves out the
+features that compile C (`acme` and `sqlite`; without `sqlite` the database is
+a stand-in that can't store anything).
 
 **Releasing:** set `version` in `Cargo.toml`, commit, then push a matching tag:
 

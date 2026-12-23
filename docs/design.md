@@ -32,8 +32,10 @@ Viewers control their own layout. The streamer controls what is streamed.
 | Web access | Cloudflare Tunnel (runs `cloudflared`) or DynDNS with Let's Encrypt (`rustls-acme`) | The Tunnel works behind DS-Lite and needs no port forwarding for the page. |
 | Media path | Direct (default) or Cloudflare Realtime SFU; opt-in relay for viewers whose direct connection fails | Direct is free; the SFU needs upload only once per stream and reaches IPv4-only viewers. |
 | Video through the Tunnel | Never | Tunnel hostnames carry no UDP, and Cloudflare's terms forbid video through the proxy on non-Enterprise plans. |
-| Access | One shared viewer password (min. 4 characters), hashed with Argon2; session cookie (400 days, renewed on every visit, kept in `viewer-logins.json` so restarts keep friends logged in). Failed logins are limited per client (5 in 10 min, then 30 s lockout doubling up to 15 min; client = `CF-Connecting-IP` behind the Tunnel) and globally (30/min). A new password logs out everyone. | Simplest for friends, safe enough on the internet. |
+| Access | One shared viewer password (min. 4 characters), hashed with PBKDF2-HMAC-SHA256 (100,000 rounds, the most Workers' Web Crypto allows); session cookie (400 days, renewed on every visit, only its SHA-256 stored in the database so restarts keep friends logged in). Failed logins are limited per client (5 in 10 min, then 30 s lockout doubling up to 15 min; client = `CF-Connecting-IP` behind the Tunnel) and globally (30/min). A new password logs out everyone. | Simplest for friends, safe enough on the internet. |
 | Crypto and TLS | str0m with `wincrypto` (Windows CNG) on Windows, `rust-crypto` elsewhere; `reqwest` with `native-tls` | No C code in the Windows build, except ring for ACME (default feature `acme`). |
+| Storage | One SQL schema (`src/db/schema/`) on two backends: a local SQLite file (`rusqlite`, default feature `sqlite`) or Cloudflare D1 over its REST API (hosted mode). The app keeps its data in memory and writes differences. | Same code path in both modes; switching modes copies tables. |
+| Hosting (optional) | D1 + a Worker on the site's address that passes through to the PC and answers from D1 while the PC is off; only-phil uploads it itself | Free plan; the site works while the PC is off; no extra service. |
 | Release | Tag `vX.Y.Z` publishes `only-phil.exe` (static CRT) as a GitHub Release; CI builds also keep `only_phil.pdb` as an artifact | Download and run, no installer. |
 
 ## Modules
@@ -42,7 +44,10 @@ Viewers control their own layout. The streamer controls what is streamed.
 |---|---|
 | `src/main.rs` | Startup, listeners, media dispatch, shutdown |
 | `src/config.rs` | Settings (`settings.toml`), browser proxy flags |
-| `src/auth.rs` | Viewer password and sessions |
+| `src/auth.rs` | Password hashing (PBKDF2), token hashes, viewer sessions |
+| `src/db/` | Storage: schema and migrations (`schema.rs`, `schema/*.sql`), local SQLite (`local.rs`), D1 REST client (`d1.rs`), reading data and turning changes into SQL, table copy (`store.rs`) |
+| `src/hosted/` | Hosted mode: sync with D1, Wrapped copy for the Worker, setup and back to local (`mod.rs`), Cloudflare API (`cloudflare.rs`), the Worker script with the pages built in (`worker.rs`) |
+| `cloudflare/hosted/` | The hosted-mode Worker (`worker.js`), its Miniflare tests and the rules shared with Rust (`test-vectors.json`) |
 | `src/media/` | Stream registry, quality settings and layers |
 | `src/server/viewer.rs` | Viewer page, login, signaling WebSocket |
 | `src/server/control.rs` | Control panel API |
@@ -86,7 +91,7 @@ JSON over the WebSocket `/api/ws` on the viewer port (session cookie required).
 
 ## Wrapped stats
 
-A collector task appends to `<data dir>/wrapped/<year>.jsonl` once per minute
+A collector task adds a line to `wrapped_lines` (with its local year) once per minute
 (`ONLY_PHIL_WRAPPED_INTERVAL_SECS` shortens it for development), but only while
 a stream runs or a viewer page is open, and only if `wrapped_collect` is on.
 The raw minutes are kept so new numbers can be computed for past years. Each
@@ -101,8 +106,10 @@ and `pred` (a prediction ended: question `q`,
 state `st`, winner `w`, and `p` = `[account, staked, got back]`; a later `pred`
 line for the same `id`, e.g. after a refund, replaces the earlier one). Labels
 are the stream's name, else the browser host or the program name, never window
-titles. `GET /api/wrapped?year=` (viewer login required) reads the file line by
-line and returns the summary, plus `you` (only the asking account's own numbers)
+titles. The watchdog (a separate process) leaves `exit` lines in
+`<data dir>/wrapped-exits.jsonl`; the next start moves them into the database.
+`GET /api/wrapped?year=` (viewer login required) reads the year's lines and
+returns the summary, plus `you` (only the asking account's own numbers)
 when an account is logged in; evenings run from 06:00 to 06:00 local time, and
 a pause of 10 minutes ends a session. `?sample=1` returns deterministic
 made-up data (with "Max" as `you`).
@@ -110,13 +117,31 @@ made-up data (with "Max" as `you`).
 ## Accounts, points and predictions
 
 After the viewer-password login a friend can create an account (name, password
-of at least 4 characters). `<data dir>/accounts.json` holds names, Argon2
-hashes, points, the blocked and opted-out flags and the login tokens (cookie
-`op_account`, 400 days, renewed on every visit); `predictions.json` holds every prediction with all
-bets and payouts; `gifts.json` every gift between friends (from, to, amount,
-optional message, time; amounts are unsigned, so a gift can't take points).
-All are rewritten after each change (temp file + rename).
-Account logins share the viewer login's guessing limit.
+of at least 4 characters). Table `accounts` holds names, PBKDF2 hashes, points
+and the blocked and opted-out flags; `logins` the SHA-256 of each login cookie
+(`op_account`, 400 days, renewed on every visit); `predictions` every
+prediction with all bets and payouts (a JSON document each); `gifts` every gift
+between friends (from, to, amount, optional message, time; amounts are
+unsigned, so a gift can't take points). Account logins share the viewer
+login's guessing limit.
+
+Passwords: Phil never sets or sees a friend's password. Accounts brought over
+from 1.x have no hash (`hash = ''`); logging in to one answers "needs a new
+password". A friend still logged in sets one from the page
+(`POST /api/account/password`, only while the hash is empty); otherwise Phil's
+**Password link** creates a one-time token (only its SHA-256 in
+`password_links`, 7 days, a new link replaces the old one) for `/password#<token>`,
+where the friend sets the password (`POST /api/password-link/use`, no viewer
+login needed: the link is the secret). Setting a password ends the account's
+other logins and logs it in.
+
+Storage: the game keeps everything in memory and remembers what the database
+has (a "shadow"). After each change, `db::store` turns the difference into SQL:
+new rows, changed fields, and points as deltas
+(`points = MAX(0, points + Δ)`), so the PC's and the Worker's writes add up
+instead of overwriting each other. Locally the SQL runs at once; for D1 it is
+queued, sent in order in batches (one transaction each) by a background task,
+and kept in `hosted-pending.json` while D1 can't be reached.
 
 Points: every few seconds a task adds the elapsed time for each account that
 has a stream open and not paused, also in a background tab (per account, however many pages);
@@ -131,7 +156,48 @@ once) gives each account `stake − payout`, never taking a balance below 0; wha
 couldn't be taken back is recorded with the prediction. Trust model: a friend
 who bought a question (1,000 points, which become their stake) locks and
 resolves it themselves; Phil can lock, resolve, cancel or refund any
-prediction and block friends from buying.
+prediction and block friends from buying. Predictions need a running stream:
+starting one and betting are refused without one, and when the last stream
+stops, every open prediction is locked (as if Phil had locked it); resolving,
+cancelling and refunding work any time. So the Worker never writes predictions.
+
+## Hosted mode
+
+Optional (control panel → **Hosting**). Setup with an API token (D1 Edit,
+Workers Scripts Edit, Workers Routes Edit, Zone Read): find or create the D1
+database `only-phil`, run the migrations, copy all tables from the local file
+(or keep D1's data if the PC has none), upload the Worker `only-phil` (one
+module: `cloudflare/hosted/worker.js` with every friend-facing file of
+`web/dist` built in as base64, D1 bound as `DB`), and set the routes
+`host/*` → Worker and `host/api/ws*` → no Worker (the stream WebSocket goes
+straight to the PC). Other routes on the same address (the 1.x "PC is off"
+Worker on `host/`) are pointed at the new Worker, as they would win for their
+paths. A new only-phil version uploads its Worker on the next start.
+
+The Worker first passes every request through to the PC. On 530 (Tunnel
+down) or 502–504 it answers from D1 itself, unless `site.active` isn't `1`
+(hosting off again): then only a "PC is off" page. Offline it handles the
+viewer login, account create/login/logout, the set-password prompt, password
+links, gifts (guarded `UPDATE … WHERE points >= ?` so a balance never goes
+below 0, plus a notice row and a Wrapped `gift` line with `src = 'worker'`),
+waiting notices, read-only predictions and Wrapped from `wrapped_cache`. Every
+write bumps `site.worker_changes`. Logins at the Worker have their own
+guessing limit (`login_failures`: 5 per address in 10 minutes, 30 per minute
+in total). Account rules that exist in both Rust and JavaScript are checked
+against the same cases (`cloudflare/hosted/test-vectors.json`).
+
+The PC polls `worker_changes` every 30 s. When it changed, it reads all data
+again, but only if nothing of its own was queued meanwhile (else it tries
+again next time), so the in-memory state never drops its own unsent changes.
+It keeps the Wrapped lines it read in memory (D1 bills rows read) and, every
+10 minutes while lines come in, stores the summaries in `wrapped_cache`: per
+year for everybody (`who = ''`), each account's own numbers (`who` = the
+account), and the sample (`#sample`). `site` also carries the viewer password's
+hash, the PC's UTC offset and the Wrapped switches. If D1 can't be reached at
+start, the PC uses its copy from the last run (`hosted-cache.json`).
+
+Back to local copies every table from D1 into the local file, sets
+`site.active = 0` in D1 and switches over without a restart.
 
 ## Control panel safety
 
