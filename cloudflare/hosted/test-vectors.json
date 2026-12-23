@@ -1,0 +1,55 @@
+{
+  "_about": "Account rules that exist twice: in Rust (src/game, src/auth) and in the Worker (worker.js). Both test suites check every case here.",
+  "messages": {
+    "wrong_login": "Wrong name or password.",
+    "needs_password": "This account needs a new password: ask Phil for a password link.",
+    "link_invalid": "This link doesn't work (any more). Ask Phil for a new one.",
+    "short_password": "Use at least 4 characters for the password."
+  },
+  "usernames": [
+    { "in": "  Max  ", "ok": "Max" },
+    { "in": "Anna   Lena", "ok": "Anna Lena" },
+    { "in": "Jürgen_1-a", "ok": "Jürgen_1-a" },
+    { "in": "Zoë 2", "ok": "Zoë 2" },
+    { "in": "M", "error": "Names have 2 to 24 characters." },
+    { "in": "xxxxxxxxxxxxxxxxxxxxxxxxx", "error": "Names have 2 to 24 characters." },
+    { "in": "xxxxxxxxxxxxxxxxxxxxxxxx", "ok": "xxxxxxxxxxxxxxxxxxxxxxxx" },
+    { "in": "Max!", "error": "Use letters, digits, spaces, - or _ only." },
+    { "in": "<b>", "error": "Use letters, digits, spaces, - or _ only." },
+    { "in": "   ", "error": "Names have 2 to 24 characters." }
+  ],
+  "gift_messages": [
+    { "in": "  for the\u0007 beer \n", "out": "for the beer" },
+    { "in": "   ", "out": "" },
+    { "in": "😀 thanks", "out": "😀 thanks" },
+    {
+      "in": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "out": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+  ],
+  "passwords": [
+    { "password": "abc", "error": "Use at least 4 characters for the password." },
+    { "password": "abcd" },
+    { "password": "äöü🙂" }
+  ],
+  "hashes": [
+    {
+      "_about": "Made with Node's crypto.pbkdf2Sync (salt 00 01 … 0f); Rust must produce exactly this from that salt.",
+      "password": "hunter42",
+      "hash": "$pbkdf2-sha256$i=100000$AAECAwQFBgcICQoLDA0ODw$lJjO5gEjqA36jHFzhiwxpj+QxTM6CHgvo/dykGDGa+0"
+    },
+    {
+      "password": "pässwörd 🙂",
+      "hash": "$pbkdf2-sha256$i=1000$c2FsdHNhbHRzYWx0c2FsdA$XtxWprqhn6UNmaqSqzqYlhbzRyPEI/NoqpLNL21FKYE"
+    }
+  ],
+  "gifts": [
+    { "_about": "Max (balance) gifts to the friend named `to`; Anna and Max exist." },
+    { "balance": 100, "to": "Anna", "amount": 0, "error": "Gift at least 1 ★." },
+    { "balance": 100, "to": "Anna", "amount": 101, "error": "You have 100 ★." },
+    { "balance": 100, "to": "max", "amount": 1, "error": "You can't gift points to yourself." },
+    { "balance": 100, "to": "Nobody", "amount": 1, "error": "There's no friend with that name." },
+    { "balance": 100, "to": "ANNA", "amount": 30, "message": " for the beer ", "after": 70, "notice": "Max gave you 30 ★: for the beer" },
+    { "balance": 100, "to": "Anna", "amount": 100, "after": 0, "notice": "Max gave you 100 ★." }
+  ]
+}

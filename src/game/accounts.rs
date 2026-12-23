@@ -1,5 +1,5 @@
 //! Friend accounts: names and the stored form. Passwords are only kept as
-//! Argon2 hashes ([`crate::auth::hash_password`]).
+//! PBKDF2 hashes ([`crate::auth::hash_password`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +9,7 @@ pub const MAX_NAME: usize = 24;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Account {
     pub username: String,
-    /// Argon2 hash of the password.
+    /// PBKDF2 hash of the password; empty: none yet (an account from 1.x).
     pub hash: String,
     #[serde(default)]
     pub points: u64,
@@ -24,16 +24,17 @@ pub struct Account {
     pub created: u64,
 }
 
-/// A login on some device: the cookie's random token, kept on this PC only.
+/// A login on some device. Only the SHA-256 of the cookie's token is kept.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Login {
+    /// SHA-256 (hex) of the cookie token.
     pub token: String,
     pub username: String,
     /// Unix seconds; logins unused for 400 days expire.
     pub last_used: u64,
 }
 
-/// `<data dir>/accounts.json`.
+/// The accounts and their logins.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AccountsFile {

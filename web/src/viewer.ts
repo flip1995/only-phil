@@ -11,7 +11,7 @@ import {
 } from "dockview-core";
 import "./generated/dockview.css";
 import { GameUi, type AccountView, type PredictionView } from "./game";
-import { showLogin as loginForm } from "./login";
+import { showLogin as loginForm, showPasswordLink } from "./login";
 import { Stats } from "./stats";
 import "./style.css";
 
@@ -67,12 +67,74 @@ const panelId = (stream: number) => `s${stream}`;
 // ---------- Login ----------
 
 async function main() {
+  if (location.pathname === "/password") {
+    showPasswordLink(app);
+    return;
+  }
   const res = await fetch("/api/session");
-  const { authenticated, wrapped_button } = await res.json();
-  if (authenticated) {
+  const { authenticated, wrapped_button, offline } = await res.json();
+  if (authenticated && offline) {
+    new OfflineView(!!wrapped_button).start();
+  } else if (authenticated) {
     new Viewer(!!wrapped_button).start();
   } else {
-    showLogin();
+    showLogin(offline ? "Phil's PC is off – no stream right now. You can still log in to your account." : "");
+  }
+}
+
+// ---------- While Phil's PC is off (hosted mode) ----------
+
+/** No streams: the account, gifts, read-only predictions and Wrapped, until
+ * the PC is back (then the page reloads into the normal viewer). */
+class OfflineView {
+  game = new GameUi(true);
+
+  constructor(private wrappedButton = false) {}
+
+  start() {
+    const wrapped = this.wrappedButton
+      ? [el("a", { className: "button", href: "/wrapped", target: "_blank", title: "Phil's year in numbers" }, "Wrapped")]
+      : [];
+    const toolbar = el(
+      "div",
+      { className: "toolbar" },
+      el("img", { className: "brand", src: "/wordmark.svg", alt: "OnlyPhil" }),
+      this.game.menu,
+      ...wrapped,
+    );
+    const message = el(
+      "div",
+      { className: "offline-message" },
+      el("h2", {}, "Phil's PC is off – no stream right now."),
+      el("p", { className: "hint" }, "Your account, gifts and Wrapped still work. This page switches to the stream when Phil is back."),
+    );
+    app.replaceChildren(el("div", { className: "viewer offline" }, toolbar, message, this.game.overlay, this.game.toasts));
+    this.refresh();
+    setInterval(() => this.refresh(), 30_000);
+  }
+
+  async refresh() {
+    const session = await fetch("/api/session")
+      .then((r) => r.json())
+      .catch(() => undefined);
+    if (session && !session.offline) {
+      location.reload();
+      return;
+    }
+    if (session && !session.authenticated) {
+      showLogin();
+      return;
+    }
+    const account = await fetch("/api/account")
+      .then((r) => r.json())
+      .catch(() => undefined);
+    if (account) this.game.setAccount(account.account);
+    if (account?.account) {
+      const views = await fetch("/api/predictions")
+        .then((r) => r.json())
+        .catch(() => undefined);
+      if (views?.predictions) this.game.setPredictions(views.predictions);
+    }
   }
 }
 
@@ -343,6 +405,11 @@ class Viewer {
       const body = await res?.json().catch(() => undefined);
       if (body && !body.authenticated) {
         showLogin(this.closeReason);
+        return;
+      }
+      // Phil's PC went off and the hosted site answers now.
+      if (body?.offline) {
+        location.reload();
         return;
       }
       setTimeout(() => this.connect(), 2000);

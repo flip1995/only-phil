@@ -1,0 +1,12 @@
+{
+  "name": "only-phil-hosted-worker",
+  "private": true,
+  "description": "Tests for the hosted-mode Worker (only-phil uploads worker.js itself).",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "miniflare": "^4.20260730.0"
+  }
+}

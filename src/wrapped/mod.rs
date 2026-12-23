@@ -1,14 +1,15 @@
 //! "only-phil Wrapped": a yearly look back, collected on this PC only.
 //!
-//! While anything is streamed or watched, a collector appends one JSON line
-//! per minute to `<data dir>/wrapped/<year>.jsonl` (see [`Line`]); points and
+//! While anything is streamed or watched, a collector adds one JSON line per
+//! minute to the database's `wrapped_lines` (see [`Line`]); points and
 //! predictions add their own lines when they happen. The raw minutes are
 //! kept, so new numbers can be computed for past years later. The Wrapped
 //! page asks for a [`summary::Summary`] of a year (plus the asking friend's
-//! own numbers), computed by reading the file once, line by line. Nothing
-//! leaves the PC except that summary, which only logged-in friends can load.
+//! own numbers), computed from that year's lines. Only logged-in friends can
+//! load it. In hosted mode the PC also stores the summaries for the Worker
+//! (`wrapped_cache`), so Wrapped works while the PC is off.
 //!
-//! Keys are short to keep the files small (a few MB per year).
+//! Keys are short to keep the lines small (a few MB per year).
 
 pub mod sample;
 pub mod summary;
@@ -17,6 +18,9 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use crate::db::{Db, DbError};
+use crate::sql;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -149,15 +153,6 @@ fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
-/// The year files' folder.
-pub fn dir(settings: &SettingsStore) -> PathBuf {
-    settings.data_dir().join("wrapped")
-}
-
-pub fn year_file(dir: &Path, year: i32) -> PathBuf {
-    dir.join(format!("{year}.jsonl"))
-}
-
 /// The local calendar year of a moment.
 pub fn local_year(ts: i64, tz: i32) -> i32 {
     summary::local_date(ts, tz).year
@@ -180,71 +175,182 @@ pub fn now() -> (i64, i32) {
 }
 
 /// Years with collected data, newest first.
-pub fn years(dir: &Path) -> Vec<i32> {
-    let mut years: Vec<i32> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            name.strip_suffix(".jsonl")?.parse().ok()
-        })
+pub async fn years(db: &Db) -> Result<Vec<i32>, DbError> {
+    if let Some(years) = &db.wrapped_mirror().lock().unwrap().years {
+        return Ok(years.iter().rev().copied().collect());
+    }
+    let rows = db
+        .rows(sql!(
+            "SELECT DISTINCT year FROM wrapped_lines ORDER BY year DESC"
+        ))
+        .await?;
+    let years: Vec<i32> = rows
+        .iter()
+        .map(|r| crate::db::int(r, "year") as i32)
         .collect();
-    years.sort_unstable_by(|a, b| b.cmp(a));
-    years
+    if db.is_hosted() {
+        db.wrapped_mirror().lock().unwrap().years = Some(years.iter().copied().collect());
+    }
+    Ok(years)
 }
 
-/// A year's lines, read one at a time (the file is never loaded whole).
-/// Unreadable lines are skipped.
-pub fn read_year(dir: &Path, year: i32) -> impl Iterator<Item = Line> {
-    use std::io::BufRead as _;
-    std::fs::File::open(year_file(dir, year))
-        .ok()
-        .map(std::io::BufReader::new)
-        .into_iter()
-        .flat_map(|reader| reader.lines().map_while(Result::ok))
-        .filter_map(|l| serde_json::from_str(&l).ok())
+/// Lines read per request.
+const PAGE: usize = 5000;
+
+/// A year's lines, oldest first. Unreadable lines are skipped.
+pub async fn read_year(db: &Db, year: i32) -> Result<Vec<Line>, DbError> {
+    let cached = db
+        .wrapped_mirror()
+        .lock()
+        .unwrap()
+        .lines
+        .get(&year)
+        .cloned();
+    let texts = match cached {
+        Some(texts) => texts,
+        None => {
+            let mut texts = Vec::new();
+            let mut last = 0i64;
+            loop {
+                let rows = db
+                    .rows(sql!(
+                        "SELECT id, line FROM wrapped_lines \
+                         WHERE year = CAST(?1 AS INTEGER) AND id > CAST(?2 AS INTEGER) \
+                         ORDER BY id LIMIT CAST(?3 AS INTEGER)",
+                        year,
+                        last,
+                        PAGE
+                    ))
+                    .await?;
+                let n = rows.len();
+                for row in rows {
+                    last = crate::db::int(&row, "id");
+                    texts.push(crate::db::text(&row, "line"));
+                }
+                if n < PAGE {
+                    break;
+                }
+            }
+            if db.is_hosted() {
+                db.wrapped_mirror()
+                    .lock()
+                    .unwrap()
+                    .lines
+                    .insert(year, texts.clone());
+            }
+            texts
+        }
+    };
+    Ok(texts
+        .iter()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect())
+}
+
+/// Lines and bytes per year, newest first (for the control panel).
+pub async fn year_sizes(db: &Db) -> Result<Vec<(i32, u64, u64)>, DbError> {
+    let rows = db
+        .rows(sql!(
+            "SELECT year, COUNT(*) AS n, SUM(LENGTH(line)) AS bytes FROM wrapped_lines \
+             GROUP BY year ORDER BY year DESC"
+        ))
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            (
+                crate::db::int(r, "year") as i32,
+                crate::db::uint(r, "n"),
+                crate::db::uint(r, "bytes"),
+            )
+        })
+        .collect())
 }
 
 /// Deletes a year's data. Returns whether there was any.
-pub fn delete_year(dir: &Path, year: i32) -> std::io::Result<bool> {
-    match std::fs::remove_file(year_file(dir, year)) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+pub async fn delete_year(db: &Db, year: i32) -> Result<bool, DbError> {
+    let rows = db
+        .query(vec![
+            sql!(
+                "SELECT COUNT(*) AS n FROM wrapped_lines WHERE year = CAST(?1 AS INTEGER)",
+                year
+            ),
+            sql!(
+                "DELETE FROM wrapped_lines WHERE year = CAST(?1 AS INTEGER)",
+                year
+            ),
+            sql!(
+                "DELETE FROM wrapped_cache WHERE year = CAST(?1 AS INTEGER)",
+                year
+            ),
+        ])
+        .await?;
+    let mut mirror = db.wrapped_mirror().lock().unwrap();
+    mirror.lines.remove(&year);
+    if let Some(years) = &mut mirror.years {
+        years.remove(&year);
     }
+    Ok(rows
+        .first()
+        .and_then(|r| r.first())
+        .is_some_and(|r| crate::db::int(r, "n") > 0))
 }
 
-/// Appends lines to the year files they belong to (each file gets one write,
-/// so lines from different writers never mix).
-fn append(dir: &Path, lines: &[Line]) -> std::io::Result<()> {
-    let mut by_year: HashMap<i32, String> = HashMap::new();
-    for line in lines {
-        let (ts, tz) = line.time();
-        let text = by_year.entry(local_year(ts, tz)).or_default();
-        text.push_str(&serde_json::to_string(line).map_err(std::io::Error::other)?);
-        text.push('\n');
+/// Adds lines to the database (and to what hosted mode read already).
+pub fn add_lines(db: &Db, lines: &[Line]) {
+    let lines: Vec<(i32, String)> = lines
+        .iter()
+        .filter_map(|line| {
+            let (ts, tz) = line.time();
+            Some((local_year(ts, tz), serde_json::to_string(line).ok()?))
+        })
+        .collect();
+    if lines.is_empty() {
+        return;
     }
-    std::fs::create_dir_all(dir)?;
-    for (year, text) in by_year {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(year_file(dir, year))?
-            .write_all(text.as_bytes())?;
-    }
-    Ok(())
+    db.push(
+        lines
+            .iter()
+            .map(|(year, text)| {
+                sql!(
+                    "INSERT INTO wrapped_lines (year, line) VALUES (CAST(?1 AS INTEGER), ?2)",
+                    year,
+                    text
+                )
+            })
+            .collect(),
+    );
+    note_lines(db, lines);
 }
+
+/// Hosted mode: keeps what was read already up to date, and marks the
+/// Worker's copy as out of date.
+pub fn note_lines(db: &Db, lines: Vec<(i32, String)>) {
+    if !db.is_hosted() {
+        return;
+    }
+    let mut mirror = db.wrapped_mirror().lock().unwrap();
+    for (year, text) in lines {
+        if let Some(years) = &mut mirror.years {
+            years.insert(year);
+        }
+        if let Some(texts) = mirror.lines.get_mut(&year) {
+            texts.push(text);
+        }
+    }
+    CHANGED.store(true, Ordering::Relaxed);
+}
+
+/// Set when lines were added (hosted mode then refreshes the Worker's copy).
+pub static CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Records event lines (points, bets, predictions) right away, unless the
 /// streamer turned collecting off.
-pub fn record(settings: &SettingsStore, lines: &[Line]) {
+pub fn record(db: &Db, settings: &SettingsStore, lines: &[Line]) {
     if lines.is_empty() || !settings.get().wrapped_collect {
         return;
     }
-    if let Err(e) = append(&dir(settings), lines) {
-        tracing::warn!("couldn't save the Wrapped stats: {e}");
-    }
+    add_lines(db, lines);
 }
 
 impl Line {
@@ -324,13 +430,8 @@ pub fn start_collector(settings: Arc<SettingsStore>, registry: Arc<Registry>) {
                     frames: frames_delta,
                 });
             }
-            if lines.is_empty() {
-                continue;
-            }
-            let dir = dir(&settings);
-            let written = tokio::task::spawn_blocking(move || append(&dir, &lines)).await;
-            if let Ok(Err(e)) = written {
-                tracing::warn!("couldn't save the Wrapped stats: {e}");
+            if let Some(db) = crate::db::current() {
+                add_lines(&db, &lines);
             }
         }
     });
@@ -378,8 +479,14 @@ fn changes(
     lines
 }
 
-/// Notes an unexpected exit (from the watchdog, a separate process), unless
-/// the streamer turned collecting off.
+/// Where the watchdog (a separate process) leaves exit lines; the next start
+/// moves them into the database.
+fn exits_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("wrapped-exits.jsonl")
+}
+
+/// Notes an unexpected exit (from the watchdog), unless the streamer turned
+/// collecting off.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn log_exit(code: u32) {
     let collect = SettingsStore::default_path()
@@ -389,7 +496,26 @@ pub fn log_exit(code: u32) {
         return;
     };
     let (ts, tz) = now();
-    let _ = append(&data_dir.join("wrapped"), &[Line::Exit { ts, tz, code }]);
+    let line = serde_json::to_string(&Line::Exit { ts, tz, code }).unwrap_or_default();
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(exits_file(&data_dir))
+        .and_then(|mut f| writeln!(f, "{line}"));
+}
+
+/// Moves exit lines the watchdog left into the database.
+pub fn take_exits(db: &Db, data_dir: &Path) {
+    let path = exits_file(data_dir);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let lines: Vec<Line> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    add_lines(db, &lines);
+    let _ = std::fs::remove_file(path);
 }
 
 #[cfg(test)]
@@ -464,10 +590,11 @@ mod tests {
         assert!(matches!(&lines[2], Line::Start { id: 3, .. }));
     }
 
-    #[test]
-    fn append_splits_by_local_year_and_reads_back() {
-        let dir = std::env::temp_dir().join(format!("only-phil-wrapped-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn lines_go_to_their_local_year_and_read_back() {
+        let db = Db::memory();
+        crate::db::schema::migrate(&db).await.unwrap();
         // 2025-12-31 23:30 UTC is already 2026 at UTC+1.
         let ts = 1_767_223_800;
         let lines = [
@@ -478,19 +605,14 @@ mod tests {
                 code: 2,
             },
         ];
-        append(&dir, &lines).unwrap();
-        assert_eq!(years(&dir), vec![2026, 2025]);
-        assert_eq!(
-            read_year(&dir, 2025).collect::<Vec<_>>(),
-            vec![lines[0].clone()]
-        );
-        assert_eq!(
-            read_year(&dir, 2026).collect::<Vec<_>>(),
-            vec![lines[1].clone()]
-        );
-        assert_eq!(read_year(&dir, 2024).count(), 0);
-        assert!(delete_year(&dir, 2025).unwrap());
-        assert_eq!(years(&dir), vec![2026]);
-        let _ = std::fs::remove_dir_all(&dir);
+        add_lines(&db, &lines);
+        assert_eq!(years(&db).await.unwrap(), vec![2026, 2025]);
+        assert_eq!(read_year(&db, 2025).await.unwrap(), vec![lines[0].clone()]);
+        assert_eq!(read_year(&db, 2026).await.unwrap(), vec![lines[1].clone()]);
+        assert!(read_year(&db, 2024).await.unwrap().is_empty());
+        assert_eq!(year_sizes(&db).await.unwrap()[0].1, 1);
+        assert!(delete_year(&db, 2025).await.unwrap());
+        assert!(!delete_year(&db, 2025).await.unwrap());
+        assert_eq!(years(&db).await.unwrap(), vec![2026]);
     }
 }

@@ -15,7 +15,9 @@ jobs:
         with:
           node-version: lts/*
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: |
+            web/package-lock.json
+            cloudflare/hosted/package-lock.json
       - name: Build web UI
         working-directory: web
         run: |
@@ -29,6 +31,17 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+
+      # The hosted-mode Worker, in Miniflare (the Workers runtime): its own
+      # tests, then the script exactly as only-phil uploads it.
+      - name: Worker tests
+        working-directory: cloudflare/hosted
+        env:
+          ONLY_PHIL_WORKER_OUT: ${{ runner.temp }}/worker.js
+        run: |
+          cargo test --locked write_script -- --ignored
+          npm ci
+          npm test
 
       - name: Build release exe
         run: cargo build --release --locked

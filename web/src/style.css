@@ -1399,3 +1399,21 @@ a.button:hover {
 .dot.online {
   background: #8be9a8;
 }
+
+/* While Phil's PC is off (hosted mode). */
+.viewer.offline {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+}
+.viewer.offline .toolbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+}
+.offline-message {
+  text-align: center;
+  max-width: 32rem;
+  padding: 1rem;
+}

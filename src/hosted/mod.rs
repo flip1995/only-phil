@@ -1,0 +1,587 @@
+//! Hosted mode: the data lives in Cloudflare D1, and a Worker on the site's
+//! address serves the pages while the PC is off (logins, accounts, gifts,
+//! Wrapped; no streams). While the PC is on, the Worker passes everything
+//! through to it.
+//!
+//! The PC keeps working from memory and writes to D1 in the background
+//! ([`crate::db`]). Every 30 s it checks whether the Worker changed anything
+//! (`site.worker_changes`) and then reads the data again. It also keeps the
+//! Worker's copy of Wrapped up to date (`wrapped_cache`).
+//!
+//! Setting up (and going back to local) copies all tables between the local
+//! SQLite file and D1 ([`crate::db::store::copy_all`]).
+
+pub mod cloudflare;
+pub mod worker;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use crate::auth::Sessions;
+use crate::config::{HostingSettings, SettingsStore};
+use crate::db::store::{self, Snapshot, set_site};
+use crate::db::{Db, DbError, LOCAL_FILE, schema};
+use crate::game::Game;
+use crate::sql;
+
+/// The Worker's name in Cloudflare (and the D1 database's).
+pub const WORKER_NAME: &str = "only-phil";
+pub const DATABASE_NAME: &str = "only-phil";
+
+/// How often the PC looks for the Worker's changes.
+const POLL: Duration = Duration::from_secs(30);
+/// How often the Worker's Wrapped copy is refreshed while lines come in.
+const WRAPPED_EVERY: Duration = Duration::from_secs(10 * 60);
+
+fn cache_path(data_dir: &Path) -> std::path::PathBuf {
+    data_dir.join("hosted-cache.json")
+}
+
+fn pending_path(data_dir: &Path) -> std::path::PathBuf {
+    data_dir.join("hosted-pending.json")
+}
+
+/// Opens the database the settings ask for, migrated, with its data. In
+/// hosted mode without a connection, the copy from the last run is used
+/// (writes wait in a file until D1 is back).
+pub async fn open(settings: &SettingsStore) -> anyhow::Result<(Arc<Db>, Snapshot)> {
+    let data_dir = settings.data_dir();
+    let hosting = settings.get().hosting;
+    if let (true, Some(config)) = (hosting.enabled, hosting.d1()) {
+        let db = Db::open_d1(config, pending_path(&data_dir));
+        let loaded = tokio::time::timeout(Duration::from_secs(20), async {
+            schema::migrate(&db).await?;
+            store::load(&db).await
+        })
+        .await
+        .unwrap_or_else(|_| Err(DbError::Network("no answer within 20 s".into())));
+        match loaded {
+            Ok(snapshot) => {
+                save_cache(&data_dir, &snapshot);
+                return Ok((db, snapshot));
+            }
+            Err(DbError::Sql(e)) => anyhow::bail!("the hosted database (D1) refused: {e}"),
+            Err(e) => {
+                let cached = std::fs::read_to_string(cache_path(&data_dir))
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Snapshot>(&t).ok());
+                let Some(snapshot) = cached else {
+                    anyhow::bail!("{e}, and there is no copy from an earlier start");
+                };
+                tracing::warn!("{e}; starting with the copy from the last run");
+                return Ok((db, snapshot));
+            }
+        }
+    }
+    let db = Db::open_local(data_dir.join(LOCAL_FILE))?;
+    schema::migrate(&db).await?;
+    let snapshot = store::load(&db).await?;
+    Ok((db, snapshot))
+}
+
+fn save_cache(data_dir: &Path, snapshot: &Snapshot) {
+    let path = cache_path(data_dir);
+    let tmp = path.with_extension("json.tmp");
+    let written = serde_json::to_string(snapshot)
+        .map_err(std::io::Error::other)
+        .and_then(|text| std::fs::write(&tmp, text))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if let Err(e) = written {
+        tracing::warn!("couldn't keep a copy of the hosted data: {e}");
+    }
+}
+
+/// Values the Worker reads from `site`, as the PC has them now.
+fn site_values(settings: &SettingsStore, hosted: bool) -> Vec<(&'static str, String)> {
+    let s = settings.get();
+    let viewer_hash = s
+        .password_hash
+        .filter(|h| crate::auth::is_password_hash(h))
+        .unwrap_or_default();
+    vec![
+        ("viewer_hash", viewer_hash),
+        ("tz", crate::platform::utc_offset_minutes().to_string()),
+        ("wrapped_collect", u8::from(s.wrapped_collect).to_string()),
+        ("wrapped_button", u8::from(s.wrapped_button).to_string()),
+    ]
+    .into_iter()
+    // Only D1 serves a site: the Worker shows just the "PC is off" page
+    // unless `active` is 1.
+    .chain(hosted.then(|| ("active", "1".to_owned())))
+    .collect()
+}
+
+/// Keeps `site` in step with the settings (at start and after changes).
+pub fn publish_site(settings: Arc<SettingsStore>) {
+    tokio::spawn(async move {
+        let mut changed = settings.subscribe();
+        let mut sent = Vec::new();
+        loop {
+            if let Some(db) = crate::db::current() {
+                let now = site_values(&settings, db.is_hosted());
+                if now != sent {
+                    db.push(now.iter().map(|(k, v)| set_site(k, v)).collect());
+                    sent = now;
+                }
+            }
+            // Also every few minutes: the UTC offset changes with daylight saving.
+            let _ = tokio::time::timeout(Duration::from_secs(300), changed.changed()).await;
+        }
+    });
+}
+
+/// Hosted mode's background work for `db`, until the app switches away.
+pub fn start(db: Arc<Db>, game: Arc<Game>, sessions: Arc<Sessions>, settings: Arc<SettingsStore>) {
+    if !db.is_hosted() {
+        return;
+    }
+    db.start_writer();
+    tokio::spawn(async move {
+        let mut seen: Option<String> = None;
+        let mut wrapped_done: Option<Instant> = None;
+        while !db.retired() {
+            if db.flush().await.is_ok() {
+                if let Err(e) = poll(&db, &game, &sessions, &settings.data_dir(), &mut seen).await {
+                    tracing::debug!("hosted sync: {e}");
+                }
+                let due = wrapped_done.is_none_or(|t| t.elapsed() >= WRAPPED_EVERY);
+                if due
+                    && (wrapped_done.is_none()
+                        || crate::wrapped::CHANGED
+                            .swap(false, std::sync::atomic::Ordering::Relaxed))
+                {
+                    match publish_wrapped(&db, &game, wrapped_done.is_none()).await {
+                        Ok(()) => wrapped_done = Some(Instant::now()),
+                        Err(e) => tracing::warn!("couldn't update Wrapped for the site: {e}"),
+                    }
+                }
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    });
+}
+
+/// Reads everything again if the Worker changed something.
+async fn poll(
+    db: &Arc<Db>,
+    game: &Game,
+    sessions: &Sessions,
+    data_dir: &Path,
+    seen: &mut Option<String>,
+) -> Result<(), DbError> {
+    let rows = db
+        .rows(sql!("SELECT value FROM site WHERE key = 'worker_changes'"))
+        .await?;
+    let now = rows.first().map(|r| crate::db::text(r, "value"));
+    let now = Some(now.unwrap_or_default());
+    if *seen == now {
+        return Ok(());
+    }
+    let before = db.pushed();
+    let snapshot = store::load(db).await?;
+    let fresh = || db.settled_since(before);
+    let sessions_snapshot = snapshot.sessions.clone();
+    if game.reload(snapshot.clone(), fresh) && sessions.reload(sessions_snapshot, fresh) {
+        if seen.is_some() {
+            tracing::info!("took over changes made while the PC was off");
+            // Lines the Worker added (gifts): read the years again when needed.
+            *db.wrapped_mirror().lock().unwrap() = Default::default();
+        }
+        *seen = now;
+        save_cache(data_dir, &snapshot);
+    }
+    Ok(())
+}
+
+/// Stores the Wrapped summaries for the Worker: every year the first time,
+/// then this year.
+async fn publish_wrapped(db: &Db, game: &Game, all_years: bool) -> Result<(), DbError> {
+    use crate::wrapped::summary::summarize_for;
+    let current = crate::wrapped::current_year();
+    let mut years = if all_years {
+        crate::wrapped::years(db).await?
+    } else {
+        Vec::new()
+    };
+    if !years.contains(&current) {
+        years.push(current);
+    }
+    let names: Vec<String> = game
+        .users(&Default::default())
+        .into_iter()
+        .map(|u| u.username)
+        .collect();
+    let now = crate::net::date::unix_now();
+    for year in years {
+        let lines = crate::wrapped::read_year(db, year).await?;
+        let names = names.clone();
+        let stmts = tokio::task::spawn_blocking(move || {
+            let row = |who: &str, data: serde_json::Value| {
+                sql!(
+                    "INSERT INTO wrapped_cache (year, who, data, updated) \
+                     VALUES (CAST(?1 AS INTEGER), ?2, ?3, CAST(?4 AS INTEGER)) \
+                     ON CONFLICT (year, who) DO UPDATE SET data = excluded.data, updated = excluded.updated",
+                    year,
+                    who,
+                    data,
+                    now
+                )
+            };
+            let (summary, _) = summarize_for(year, lines.clone(), None);
+            let mut stmts = vec![row("", serde_json::to_value(&summary).unwrap_or_default())];
+            if year == crate::wrapped::current_year() {
+                let me = crate::wrapped::sample::SAMPLE_YOU;
+                let (mut sample, you) =
+                    summarize_for(year, crate::wrapped::sample::lines(year), Some(me));
+                sample.sample = true;
+                stmts.push(row(
+                    "#sample",
+                    serde_json::json!({ "summary": sample, "you": you }),
+                ));
+            }
+            for name in names {
+                if let (_, Some(you)) = summarize_for(year, lines.clone(), Some(&name)) {
+                    stmts.push(row(
+                        &crate::game::accounts::fold(&name),
+                        serde_json::to_value(&you).unwrap_or_default(),
+                    ));
+                }
+            }
+            stmts
+        })
+        .await
+        .map_err(|e| DbError::Sql(e.to_string()))?;
+        db.push(stmts);
+    }
+    Ok(())
+}
+
+// ---------- Setting up, and going back ----------
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SetupRequest {
+    pub account_id: String,
+    /// Empty: keep the stored one.
+    #[serde(default)]
+    pub api_token: String,
+    pub hostname: String,
+}
+
+/// `stream.example.com` from whatever was typed (a URL, a trailing slash).
+pub fn clean_hostname(raw: &str) -> Result<String, String> {
+    let host = raw
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let ok = host.contains('.')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && !host.starts_with('.')
+        && !host.ends_with('.');
+    ok.then_some(host)
+        .ok_or_else(|| "Enter the site's address, e.g. stream.example.com.".into())
+}
+
+/// Sets up hosted mode and switches to it. Returns what was done, step by
+/// step (shown in the control panel).
+pub async fn setup(
+    settings: &Arc<SettingsStore>,
+    game: &Arc<Game>,
+    sessions: &Arc<Sessions>,
+    request: SetupRequest,
+) -> Result<Vec<String>, (Vec<String>, String)> {
+    let mut log = Vec::new();
+    let fail = |log: &Vec<String>, e: String| (log.clone(), e);
+    let current = settings.get();
+    if current.hosting.enabled {
+        return Err(fail(&log, "Hosting is set up already.".into()));
+    }
+    let hostname = clean_hostname(&request.hostname).map_err(|e| fail(&log, e))?;
+    let account_id = request.account_id.trim().to_owned();
+    if account_id.is_empty() {
+        return Err(fail(&log, "Enter your Cloudflare account ID.".into()));
+    }
+    let token = match request.api_token.trim() {
+        "" => current.hosting.api_token.clone().unwrap_or_default(),
+        t => t.to_owned(),
+    };
+    if token.is_empty() {
+        return Err(fail(&log, "Enter an API token.".into()));
+    }
+    let api = cloudflare::Api::new(&account_id, &token);
+
+    let database_id = api
+        .find_or_create_database(DATABASE_NAME)
+        .await
+        .map_err(|e| fail(&log, format!("D1 database: {e}")))?;
+    log.push(format!("D1 database \"{DATABASE_NAME}\" ready."));
+    let config = crate::db::d1::D1Config {
+        account_id: account_id.clone(),
+        database_id: database_id.clone(),
+        api_token: token.clone(),
+        api_base: crate::db::d1::API_BASE.to_owned(),
+    };
+    let d1 = Db::open_d1(config, pending_path(&settings.data_dir()));
+    schema::migrate(&d1)
+        .await
+        .map_err(|e| fail(&log, format!("D1 tables: {e}")))?;
+
+    let local = game.db();
+    let local_has = store::has_data(&local).await.unwrap_or(false);
+    let d1_has = store::has_data(&d1)
+        .await
+        .map_err(|e| fail(&log, e.to_string()))?;
+    if local_has || !d1_has {
+        let counts = store::copy_all(&local, &d1)
+            .await
+            .map_err(|e| fail(&log, format!("Copying to D1: {e}")))?;
+        log.push(format!(
+            "Copied this PC's data to D1 ({}).",
+            count_text(&counts)
+        ));
+    } else {
+        log.push("This PC has no data yet; using what is in D1 already.".into());
+    }
+    d1.query(
+        site_values(settings, true)
+            .iter()
+            .map(|(k, v)| set_site(k, v))
+            .collect(),
+    )
+    .await
+    .map_err(|e| fail(&log, e.to_string()))?;
+
+    deploy(&api, &database_id, &hostname, &mut log)
+        .await
+        .map_err(|e| fail(&log, e))?;
+
+    let hosting = HostingSettings {
+        enabled: true,
+        account_id,
+        database_id,
+        api_token: Some(token),
+        hostname,
+        worker_version: env!("CARGO_PKG_VERSION").to_owned(),
+    };
+    settings
+        .update(|s| s.hosting = hosting)
+        .map_err(|e| fail(&log, format!("{e:#}")))?;
+    let snapshot = store::load(&d1)
+        .await
+        .map_err(|e| fail(&log, e.to_string()))?;
+    save_cache(&settings.data_dir(), &snapshot);
+    switch_to(d1.clone(), snapshot, game, sessions);
+    start(d1, game.clone(), sessions.clone(), settings.clone());
+    log.push("Switched to hosted mode.".into());
+    Ok(log)
+}
+
+fn count_text(counts: &[(String, usize)]) -> String {
+    let get = |t: &str| counts.iter().find(|(n, _)| n == t).map_or(0, |(_, c)| *c);
+    format!(
+        "{} accounts, {} predictions, {} gifts, {} Wrapped lines",
+        get("accounts"),
+        get("predictions"),
+        get("gifts"),
+        get("wrapped_lines")
+    )
+}
+
+/// Uploads the Worker (with the pages) and points the site's routes at it.
+async fn deploy(
+    api: &cloudflare::Api,
+    database_id: &str,
+    hostname: &str,
+    log: &mut Vec<String>,
+) -> Result<(), String> {
+    let script = worker::script();
+    api.upload_worker(WORKER_NAME, &script, database_id)
+        .await
+        .map_err(|e| format!("Uploading the Worker: {e}"))?;
+    log.push(format!(
+        "Worker \"{WORKER_NAME}\" uploaded ({} KB).",
+        script.len() / 1024
+    ));
+    let zone = api
+        .zone_for(hostname)
+        .await
+        .map_err(|e| format!("Finding the domain of {hostname}: {e}"))?;
+    let notes = api
+        .route_site(&zone, hostname, WORKER_NAME)
+        .await
+        .map_err(|e| format!("Routes: {e}"))?;
+    log.extend(notes);
+    Ok(())
+}
+
+/// Uploads the Worker again if it is from another only-phil version.
+pub async fn redeploy_if_outdated(settings: &SettingsStore) {
+    let hosting = settings.get().hosting;
+    let version = env!("CARGO_PKG_VERSION");
+    if !hosting.enabled || hosting.worker_version == version {
+        return;
+    }
+    let Some(token) = hosting.api_token.clone() else {
+        return;
+    };
+    let api = cloudflare::Api::new(&hosting.account_id, &token);
+    let mut log = Vec::new();
+    match deploy(&api, &hosting.database_id, &hosting.hostname, &mut log).await {
+        Ok(()) => {
+            tracing::info!(version, "site Worker updated");
+            let _ = settings.update(|s| s.hosting.worker_version = version.to_owned());
+        }
+        Err(e) => tracing::warn!("couldn't update the site Worker: {e}"),
+    }
+}
+
+/// Uploads the Worker again now (control panel).
+pub async fn redeploy(settings: &SettingsStore) -> Result<Vec<String>, String> {
+    let hosting = settings.get().hosting;
+    let token = hosting.api_token.clone().ok_or("No API token stored.")?;
+    let api = cloudflare::Api::new(&hosting.account_id, &token);
+    let mut log = Vec::new();
+    deploy(&api, &hosting.database_id, &hosting.hostname, &mut log).await?;
+    let version = env!("CARGO_PKG_VERSION").to_owned();
+    let _ = settings.update(|s| s.hosting.worker_version = version);
+    Ok(log)
+}
+
+/// Copies D1 into the local file and switches back to local mode. The Worker
+/// stays but only shows the "PC is off" page from now on.
+pub async fn to_local(
+    settings: &Arc<SettingsStore>,
+    game: &Arc<Game>,
+    sessions: &Arc<Sessions>,
+) -> Result<Vec<String>, String> {
+    let d1 = game.db();
+    if !d1.is_hosted() {
+        return Err("Hosting isn't on.".into());
+    }
+    d1.flush()
+        .await
+        .map_err(|e| format!("Unsent changes can't reach D1: {e}"))?;
+    let local = Db::open_local(settings.data_dir().join(LOCAL_FILE)).map_err(|e| e.to_string())?;
+    schema::migrate(&local).await.map_err(|e| e.to_string())?;
+    let counts = store::copy_all(&d1, &local)
+        .await
+        .map_err(|e| format!("Copying from D1: {e}"))?;
+    d1.query(vec![set_site("active", 0)])
+        .await
+        .map_err(|e| e.to_string())?;
+    settings
+        .update(|s| s.hosting.enabled = false)
+        .map_err(|e| format!("{e:#}"))?;
+    let snapshot = store::load(&local).await.map_err(|e| e.to_string())?;
+    switch_to(local, snapshot, game, sessions);
+    d1.retire();
+    let _ = std::fs::remove_file(cache_path(&settings.data_dir()));
+    Ok(vec![
+        format!("Copied D1 to this PC ({}).", count_text(&counts)),
+        "Switched to local mode. While the PC is off, the site shows the \"PC is off\" page."
+            .into(),
+    ])
+}
+
+fn switch_to(db: Arc<Db>, snapshot: Snapshot, game: &Game, sessions: &Sessions) {
+    let tokens = snapshot.sessions.clone();
+    game.switch(db.clone(), snapshot);
+    sessions.switch(db.clone(), tokens);
+    crate::db::set_current(db);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn hosted_mode_against_a_fake_d1() {
+        use crate::db::d1::{D1Config, fake};
+        use std::sync::atomic::Ordering;
+        let (base, fake) = fake::start().await;
+        let dir =
+            std::env::temp_dir().join(format!("only-phil-hosted-{}", crate::auth::random_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = D1Config {
+            account_id: "acc".into(),
+            database_id: "db".into(),
+            api_token: "t".into(),
+            api_base: base,
+        };
+        let db = Db::open_d1(config.clone(), pending_path(&dir));
+        schema::migrate(&db).await.unwrap();
+        let game = Game::open(db.clone(), store::load(&db).await.unwrap(), None);
+        let sessions = Arc::new(Sessions::open(db.clone(), Default::default()));
+        game.create_account("Max", "pass1").unwrap();
+        game.create_account("Anna", "pass1").unwrap();
+        game.give_points("Max", 500).unwrap();
+        let viewer = sessions.create();
+        db.flush().await.unwrap();
+        let mut seen = None;
+        poll(&db, &game, &sessions, &dir, &mut seen).await.unwrap();
+        assert_eq!(seen.as_deref(), Some(""));
+
+        // While the PC was unreachable, the Worker moved points and left a notice.
+        crate::db::local::run(
+            &mut fake.conn.lock().unwrap(),
+            &[
+                sql!("UPDATE accounts SET points = points - 100 WHERE name_key = 'max'"),
+                sql!("UPDATE accounts SET points = points + 100 WHERE name_key = 'anna'"),
+                sql!("INSERT INTO notices (name_key, text, at) VALUES ('anna', 'Max gave you 100 ★.', 1)"),
+                sql!("INSERT INTO site (key, value) VALUES ('worker_changes', '1')"),
+            ],
+        )
+        .unwrap();
+        // Meanwhile the PC gave Max 50 more (not sent yet): the PC must not
+        // take the Worker's changes over its own unsent ones.
+        game.give_points("Max", 50).unwrap();
+        poll(&db, &game, &sessions, &dir, &mut seen).await.unwrap();
+        assert_eq!(seen.as_deref(), Some(""), "waits for its own write first");
+        db.flush().await.unwrap();
+        poll(&db, &game, &sessions, &dir, &mut seen).await.unwrap();
+        assert_eq!(seen.as_deref(), Some("1"));
+        let points = |name: &str| game.view(name).unwrap().points;
+        assert_eq!((points("Max"), points("Anna")), (450, 100));
+        assert_eq!(game.take_notices("anna"), ["Max gave you 100 ★."]);
+        assert!(sessions.validate(&viewer));
+
+        // D1 can't be reached: writes wait in a file, also across a restart.
+        fake.down.store(true, Ordering::SeqCst);
+        game.give_points("Anna", 7).unwrap();
+        assert!(db.flush().await.is_err());
+        assert_eq!(
+            db.status().pending,
+            3,
+            "the notice handed out + points + the gift list"
+        );
+        assert!(pending_path(&dir).exists());
+        let again = Db::open_d1(config, pending_path(&dir));
+        assert_eq!(again.status().pending, 3);
+        fake.down.store(false, Ordering::SeqCst);
+        again.flush().await.unwrap();
+        assert!(!pending_path(&dir).exists());
+        let snap = store::load(&again).await.unwrap();
+        assert_eq!(snap.accounts.find("anna").unwrap().points, 107);
+        assert!(snap.notices.is_empty(), "handed out");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hostnames_are_cleaned() {
+        assert_eq!(
+            clean_hostname(" https://Stream.Example.com/x ").unwrap(),
+            "stream.example.com"
+        );
+        assert!(clean_hostname("localhost").is_err());
+        assert!(clean_hostname("a b.com").is_err());
+    }
+}

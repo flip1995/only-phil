@@ -171,6 +171,7 @@ quitButton.addEventListener("click", async () => {
 });
 const profileSection = el("section", { hidden: true });
 const wrappedSection = el("section");
+const hostingSection = el("section");
 // "Start with Windows" (only shown where it exists).
 const appSection = el("section", { hidden: true });
 const autostartBox = el("input", { type: "checkbox" });
@@ -234,6 +235,7 @@ function render() {
       appSection,
       wrappedSection,
       el("section", {}, el("h2", {}, "Web access"), webForm, webStatus, webSaved),
+      hostingSection,
       el("section", {}, el("h2", {}, "Streaming"), streamingForm, streamingSaved),
       el("section", {}, el("h2", {}, "Cloudflare"), cloudflareForm, usageCard, cloudflareSaved),
       el(
@@ -1030,6 +1032,10 @@ let settings: Settings | undefined;
 async function loadSettings() {
   ({ settings } = await api<{ settings: Settings }>("GET", "/api/settings"));
   const st = settings;
+  if (!st.password_set && !passwordStatus.textContent) {
+    passwordStatus.textContent =
+      "No viewer password yet: friends can't log in. (Passwords from only-phil 1.x can't be read any more; set it again.)";
+  }
 
   // ---- Web access ----
   const mode = select("web_access", st.web_access, [
@@ -1386,6 +1392,7 @@ profileSection.append(
 );
 render();
 loadWrapped();
+loadHosting();
 loadStatus();
 loadStreamProfile();
 loadAutostart();
@@ -1404,7 +1411,7 @@ setInterval(loadNetwork, 3000);
 async function loadWrapped() {
   const [{ settings: st }, data] = await Promise.all([
     api<{ settings: Settings }>("GET", "/api/settings"),
-    api<{ years: { year: number; bytes: number }[]; folder: string }>("GET", "/api/wrapped"),
+    api<{ years: { year: number; lines: number; bytes: number }[]; folder: string }>("GET", "/api/wrapped"),
   ]).catch((e: Error) => {
     wrappedSection.replaceChildren(el("h2", {}, "Wrapped"), el("p", { className: "error" }, e.message));
     throw e;
@@ -1428,7 +1435,7 @@ async function loadWrapped() {
   };
   const base = `http://127.0.0.1:${st.viewer_port}/wrapped`;
   const link = (href: string, text: string) => el("a", { href, target: "_blank", rel: "noopener" }, text);
-  const years = data.years.map(({ year, bytes }) => {
+  const years = data.years.map(({ year, lines, bytes }) => {
     const remove = el("button", { className: "danger", title: `Delete everything collected in ${year}` }, "Delete");
     remove.addEventListener("click", async () => {
       if (!confirm(`Delete all Wrapped stats of ${year}? This can't be undone.`)) return;
@@ -1439,7 +1446,7 @@ async function loadWrapped() {
       "div",
       { className: "row wrapped-year" },
       el("span", {}, `${year}`),
-      el("small", { className: "hint" }, `${Math.max(1, Math.round(bytes / 1024))} KB`),
+      el("small", { className: "hint" }, `${Math.max(1, Math.round(bytes / 1024))} KB · ${lines.toLocaleString("en-US")} lines`),
       link(`${base}?year=${year}`, "Open"),
       remove,
     );
@@ -1450,7 +1457,7 @@ async function loadWrapped() {
       "p",
       { className: "hint" },
       "A look back at the year: hours streamed, top streams, peak night, your most loyal friends. " +
-        "Everything stays on this PC; friends see it on the viewer page at /wrapped.",
+        "It stays in only-phil's data (this PC, or D1 in hosted mode); friends see it on the viewer page at /wrapped.",
     ),
     toggle("wrapped_collect", "Collect stats on this PC (one small line per minute while streaming)"),
     toggle("wrapped_button", "Show friends a Wrapped button on the viewer page"),
@@ -1464,5 +1471,134 @@ async function loadWrapped() {
     ...(years.length ? years : [el("p", { className: "hint" }, "Nothing collected yet.")]),
     el("p", { className: "hint" }, `Stored in ${data.folder}`),
     status,
+  );
+}
+
+// ---------- Hosting ----------
+
+type Hosting = {
+  enabled: boolean;
+  account_id: string;
+  database_id: string;
+  hostname: string;
+  token_set: boolean;
+  worker_version: string;
+  version: string;
+  sync: { last_ok: number | null; last_error: string | null; pending: number } | null;
+  local_file: string;
+};
+
+/** Optional hosted mode: data in Cloudflare D1, a Worker serves the site while the PC is off. */
+async function loadHosting(keepLog: Element[] = []) {
+  let h: Hosting;
+  try {
+    h = await api<Hosting>("GET", "/api/hosting");
+  } catch (e) {
+    hostingSection.replaceChildren(el("h2", {}, "Hosting"), el("p", { className: "error" }, (e as Error).message));
+    return;
+  }
+  const log = el("ul", { className: "hint" }, ...keepLog);
+  const error = el("p", { className: "error" });
+  const run = async (button: HTMLButtonElement, path: string, body: unknown = {}) => {
+    button.disabled = true;
+    error.textContent = "";
+    log.replaceChildren(el("li", {}, "Working… (this can take a minute)"));
+    let lines: Element[] = [];
+    try {
+      const r = await api<{ log: string[] }>("POST", path, body);
+      lines = r.log.map((line) => el("li", {}, line));
+    } catch (e) {
+      log.replaceChildren();
+      error.textContent = (e as Error).message;
+      button.disabled = false;
+      return;
+    }
+    loadStatus().catch(() => undefined);
+    loadWrapped().catch(() => undefined);
+    await loadHosting(lines);
+  };
+  const intro = el(
+    "p",
+    { className: "hint" },
+    "Optional: keeps the site up while this PC is off. only-phil then keeps its data in Cloudflare D1 (free plan) " +
+      "and puts a small Worker on your site's address: while the PC is off, friends can still log in, create accounts, " +
+      "gift points and see their points, predictions and Wrapped. Streams always need this PC.",
+  );
+  if (h.enabled) {
+    const s = h.sync;
+    const state = !s
+      ? badge("starting", "info")
+      : s.last_error
+        ? badge(`can't reach D1: ${s.last_error}`, "warn")
+        : badge("in sync", "ok");
+    const redeploy = el("button", {}, "Update the site Worker");
+    redeploy.addEventListener("click", () => run(redeploy, "/api/hosting/deploy"));
+    const back = el("button", { className: "danger" }, "Back to local");
+    back.addEventListener("click", () => {
+      if (
+        confirm(
+          'Copy everything from D1 to this PC and keep the data here again? While the PC is off, the site then only shows the "PC is off" page.',
+        )
+      ) {
+        run(back, "/api/hosting/local");
+      }
+    });
+    hostingSection.replaceChildren(
+      el("h2", {}, "Hosting"),
+      intro,
+      el("p", { className: "row" }, badge("on", "ok"), el("span", {}, ` ${h.hostname} · data in Cloudflare D1 · `), state),
+      el(
+        "p",
+        { className: "hint" },
+        `Site Worker from only-phil ${h.worker_version || "?"}` +
+          (h.worker_version !== h.version ? ` (this is ${h.version}: it updates on the next start, or now)` : "") +
+          (s?.last_ok ? ` · last contact with D1 ${ago(s.last_ok)}` : "") +
+          (s?.pending ? ` · ${s.pending} changes waiting to be sent` : ""),
+      ),
+      el("div", { className: "row" }, redeploy, back),
+      error,
+      log,
+    );
+    return;
+  }
+  const form = el("form");
+  const host = text("hostname", h.hostname, "stream.example.com");
+  const account = text("account_id", h.account_id, "Account ID");
+  const token = secret("api_token", h.token_set, "API token");
+  const setup = el("button", { className: "primary", type: "submit" }, "Set up hosting");
+  form.replaceChildren(
+    field("Site address", host, "The address friends open (your Tunnel's public hostname)."),
+    field("Account ID", account, hint("In the ", cloudflareLink("Cloudflare dashboard"), ", under Account details.")),
+    field(
+      "API token",
+      token,
+      hint(
+        "Create one under ",
+        cloudflareLink("My Profile → API Tokens", CF.apiTokens),
+        " with: Account · D1 · Edit, Account · Workers Scripts · Edit, Zone · Workers Routes · Edit, Zone · Zone · Read (your domain).",
+      ),
+    ),
+    el("div", { className: "row" }, setup),
+  );
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    run(setup, "/api/hosting/setup", {
+      hostname: host.value,
+      account_id: account.value,
+      api_token: secretValue(form, "api_token") ?? "",
+    });
+  });
+  hostingSection.replaceChildren(
+    el("h2", {}, "Hosting"),
+    intro,
+    el(
+      "p",
+      { className: "hint" },
+      `Now: everything is on this PC (${h.local_file}). Setting up copies it to D1, uploads the Worker and points ` +
+        'your site\'s address at it (a 1.x "PC is off" Worker there is replaced). You can go back any time.',
+    ),
+    form,
+    error,
+    log,
   );
 }

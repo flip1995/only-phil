@@ -8,6 +8,8 @@ import { post } from "./login";
 
 export type AccountView = {
   username: string;
+  /** Brought over from only-phil 1.x without a password. */
+  needs_password: boolean;
   points: number;
   opted_out: boolean;
   blocked: boolean;
@@ -60,8 +62,12 @@ export class GameUi {
   private collapsed = localStorage.getItem(COLLAPSED_KEY) === "1";
   private loginMode: "login" | "create" = "login";
   private menuError = "";
+  /** Notices that waited were fetched for this account. */
+  private noticesFor = "";
+  private passwordAsked = false;
 
-  constructor() {
+  /** `offline`: Phil's PC is off (the hosted site): no betting, no questions. */
+  constructor(private offline = false) {
     this.renderMenu();
   }
 
@@ -69,6 +75,64 @@ export class GameUi {
     this.account = account;
     this.renderMenu();
     this.renderPredictions();
+    if (account && account.username !== this.noticesFor) {
+      this.noticesFor = account.username;
+      this.fetchNotices();
+    }
+    if (account?.needs_password && !this.passwordAsked) {
+      this.passwordAsked = true;
+      this.openPasswordDialog(account);
+    }
+  }
+
+  /** Notices that waited (e.g. gifts while Phil's PC was off), shown once. */
+  private async fetchNotices() {
+    try {
+      const { notices } = await post<{ notices: string[] }>("/api/account/notices");
+      for (const text of notices) this.notice(text);
+    } catch {
+      // Not important enough to bother anyone.
+    }
+  }
+
+  /** Accounts from only-phil 1.x have no password: the friend sets one. */
+  private openPasswordDialog(a: AccountView) {
+    const password = el("input", {
+      type: "password",
+      placeholder: "New password (at least 4 characters)",
+      autocomplete: "new-password",
+      required: true,
+    });
+    const error = el("p", { className: "error" });
+    const later = el("button", { type: "button" }, "Later");
+    const form = el(
+      "form",
+      { className: "dialog-box" },
+      el("h3", {}, "Set a new password for your account"),
+      el(
+        "p",
+        { className: "hint" },
+        `only-phil was updated and your account "${a.username}" needs a new password. Only you know it; Phil doesn't.`,
+      ),
+      password,
+      el("div", { className: "row dialog-actions" }, later, el("button", { className: "primary", type: "submit" }, "Save")),
+      error,
+    );
+    const dialog = el("div", { className: "dialog" }, form);
+    later.addEventListener("click", () => dialog.remove());
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const { account } = await post<{ account: AccountView | null }>("/api/account/password", { password: password.value });
+        dialog.remove();
+        this.setAccount(account);
+        this.notice("Password saved.");
+      } catch (err) {
+        error.textContent = (err as Error).message;
+      }
+    });
+    document.body.append(dialog);
+    password.focus();
   }
 
   setPredictions(predictions: PredictionView[]) {
@@ -191,8 +255,23 @@ export class GameUi {
       await post("/api/account/logout").catch(() => undefined);
       this.setAccount(null);
     });
+    const setPassword = el("button", { className: "primary" }, "Set a new password");
+    setPassword.addEventListener("click", () => {
+      this.menu.open = false;
+      this.openPasswordDialog(a);
+    });
+    if (this.offline) {
+      return [
+        el("div", { className: "account-points" }, el("strong", {}, stars(a.points)), el("span", { className: "hint" }, ` · ${a.username}`)),
+        ...(a.needs_password ? [setPassword] : []),
+        el("p", { className: "hint" }, "Phil's PC is off: points, predictions and questions wait for the next stream."),
+        gift,
+        logout,
+      ];
+    }
     return [
       el("div", { className: "account-points" }, el("strong", {}, stars(a.points)), el("span", { className: "hint" }, ` · ${a.username}`)),
+      ...(a.needs_password ? [setPassword] : []),
       el("p", { className: "hint" }, "100 ★ for every 5 minutes you watch a stream."),
       el("label", { className: "row" }, show, "Show predictions"),
       ...(a.opted_out ? [el("p", { className: "hint" }, "Points keep counting while predictions are hidden.")] : []),
@@ -404,7 +483,7 @@ export class GameUi {
         "button",
         {
           className: `answer${chosen === i ? " chosen" : ""}${mine ? " mine" : ""}`,
-          disabled: !open || (p.mine !== null && !mine),
+          disabled: this.offline || !open || (p.mine !== null && !mine),
           title: mine ? "Your pick" : open ? "Pick this answer" : "",
         },
         el("span", { className: "answer-text" }, answer.text),
@@ -430,8 +509,12 @@ export class GameUi {
     if (p.mine) {
       parts.push(el("div", { className: "hint" }, `Your bet: ${stars(p.mine.amount)} on "${p.answers[p.mine.answer].text}"`));
     }
-    if (open) parts.push(this.betRow(p, draft, chosen, a));
-    if (p.manage) parts.push(this.manageRow(p));
+    if (this.offline) {
+      parts.push(el("p", { className: "hint" }, "Predictions open during streams."));
+    } else {
+      if (open) parts.push(this.betRow(p, draft, chosen, a));
+      if (p.manage) parts.push(this.manageRow(p));
+    }
     const error = this.errors.get(p.id);
     if (error) parts.push(el("p", { className: "error" }, error));
     return el("section", { className: "prediction" }, ...parts);

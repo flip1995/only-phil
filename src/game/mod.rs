@@ -8,9 +8,14 @@
 //!
 //! Friends can also gift each other points; every gift is kept for Phil.
 //!
-//! Everything lives in `<data dir>/accounts.json`, `predictions.json` and
-//! `gifts.json`, saved after every change (temp file + rename). Passwords are
-//! Argon2 hashes.
+//! Everything is kept in memory and saved to the database ([`crate::db`])
+//! after every change. Passwords are PBKDF2 hashes ([`crate::auth`]);
+//! accounts brought over from 1.x have none until their friend sets one (a
+//! password link from Phil, or the prompt while still logged in).
+//!
+//! Predictions only run during streams: starting one and betting need a
+//! running stream, and when the last stream stops, betting closes (as if
+//! Phil had locked them). Ending them works any time.
 //! Trust model: a friend who bought a question resolves it themselves; Phil
 //! can lock, resolve, cancel or refund any prediction, and block friends from
 //! buying questions.
@@ -19,14 +24,16 @@ pub mod accounts;
 pub mod predictions;
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 
+use crate::auth::{hash_password, random_token, token_hash};
 use crate::config::SettingsStore;
+use crate::db::Db;
+use crate::db::store::{self, Snapshot, StoredNotice};
+use crate::sql;
 use crate::wrapped::{self, Line};
 use accounts::{Account, AccountsFile, Login, clean_username, fold};
 use predictions::{Bet, Payout, Prediction, Shortfall, State};
@@ -80,7 +87,7 @@ pub struct Notice {
 pub const MAX_GIFT_MESSAGE: usize = 60;
 
 /// One gift between friends, or points given (taken) in the dashboard, as
-/// kept in `gifts.json` for Phil.
+/// kept for Phil.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Gift {
     /// The giving friend; empty for points from the dashboard.
@@ -99,11 +106,11 @@ pub struct Gift {
     pub taken: bool,
 }
 
-/// `<data dir>/gifts.json`: every gift ever, oldest first.
+/// Every gift ever, oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct GiftsFile {
-    gifts: Vec<Gift>,
+pub struct GiftsFile {
+    pub gifts: Vec<Gift>,
 }
 
 /// A gift message as typed: control characters removed, trimmed, at most
@@ -119,6 +126,8 @@ fn clean_message(raw: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AccountView {
     pub username: String,
+    /// Brought over from 1.x without a password: the page asks for one.
+    pub needs_password: bool,
     pub points: u64,
     pub opted_out: bool,
     pub blocked: bool,
@@ -162,6 +171,8 @@ pub struct MyBet {
 #[derive(Debug, Clone, Serialize)]
 pub struct UserRow {
     pub username: String,
+    /// No password yet (from 1.x): send a password link.
+    pub needs_password: bool,
     pub points: u64,
     pub blocked: bool,
     pub opted_out: bool,
@@ -179,12 +190,20 @@ pub struct AdminPrediction {
     pub pools: Vec<(u64, u32)>,
 }
 
-/// `<data dir>/predictions.json`: every prediction ever, for the history.
+/// Every prediction ever, for the history.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct PredictionsFile {
-    next_id: u64,
-    predictions: Vec<Prediction>,
+pub struct PredictionsFile {
+    pub next_id: u64,
+    pub predictions: Vec<Prediction>,
+}
+
+/// What the database has, to turn changes into SQL (see [`crate::db::store`]).
+#[derive(Default)]
+struct Shadow {
+    accounts: AccountsFile,
+    predictions: PredictionsFile,
+    gifts: GiftsFile,
 }
 
 #[derive(Default)]
@@ -192,12 +211,51 @@ struct GameState {
     accounts: AccountsFile,
     predictions: PredictionsFile,
     gifts: GiftsFile,
+    /// Notices for friends who weren't online (from the Worker).
+    notices: Vec<StoredNotice>,
+    shadow: Shadow,
     /// Seconds watched toward the next award, per account (not saved).
     progress: HashMap<String, u64>,
+    /// A stream runs: predictions can start and take bets.
+    streaming: bool,
+}
+
+/// Why an account login failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginFailure {
+    Wrong,
+    /// The account has no password yet (brought over from 1.x).
+    NeedsPassword,
+}
+
+impl LoginFailure {
+    pub fn message(self) -> &'static str {
+        match self {
+            LoginFailure::Wrong => WRONG_LOGIN,
+            LoginFailure::NeedsPassword => NEEDS_PASSWORD,
+        }
+    }
+}
+
+/// Messages the Worker shows too (cloudflare/hosted/test-vectors.json).
+pub const WRONG_LOGIN: &str = "Wrong name or password.";
+pub const NEEDS_PASSWORD: &str = "This account needs a new password: ask Phil for a password link.";
+pub const LINK_INVALID: &str = "This link doesn't work (any more). Ask Phil for a new one.";
+/// Predictions without a stream.
+pub const NO_STREAM_START: &str = "Start a stream first.";
+pub const NO_STREAM_BET: &str = "Predictions open during streams.";
+/// How long a password link works.
+pub const LINK_VALID_SECS: u64 = 7 * 24 * 3600;
+
+pub fn short_password() -> String {
+    format!(
+        "Use at least {} characters for the password.",
+        crate::auth::MIN_PASSWORD_CHARS
+    )
 }
 
 pub struct Game {
-    dir: PathBuf,
+    db: RwLock<Arc<Db>>,
     settings: Option<Arc<SettingsStore>>,
     state: Mutex<GameState>,
     /// Viewer login (the `op_session` token) → account, so open pages follow
@@ -208,64 +266,96 @@ pub struct Game {
     notices: broadcast::Sender<Notice>,
 }
 
-fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
-    match std::fs::read_to_string(path) {
-        Ok(text) => match serde_json::from_str(&text) {
-            Ok(value) => value,
-            Err(e) => {
-                // Keep the broken file for Phil instead of overwriting it.
-                let broken = path.with_extension("json.broken");
-                tracing::error!(
-                    "{} is damaged ({e}); kept as {} and starting empty",
-                    path.display(),
-                    broken.display()
-                );
-                let _ = std::fs::rename(path, broken);
-                T::default()
-            }
-        },
-        Err(_) => T::default(),
-    }
-}
-
-/// Writes a temporary file, then renames it over the old one.
-fn save<T: Serialize>(path: &Path, value: &T) {
-    let written = (|| {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        let text = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)
-    })();
-    if let Err(e) = written {
-        tracing::error!("couldn't save {}: {e}", path.display());
-    }
-}
-
-fn random_token() -> String {
-    let bytes: [u8; 32] = rand::random();
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 impl Game {
-    /// Loads the accounts and predictions from `dir` (the data folder).
-    pub fn load(dir: PathBuf, settings: Option<Arc<SettingsStore>>) -> Arc<Self> {
-        let state = GameState {
-            accounts: load(&dir.join("accounts.json")),
-            predictions: load(&dir.join("predictions.json")),
-            gifts: load(&dir.join("gifts.json")),
-            progress: HashMap::new(),
-        };
-        Arc::new(Self {
-            dir,
+    /// The game with what was read from `db`.
+    pub fn open(
+        db: Arc<Db>,
+        snapshot: Snapshot,
+        settings: Option<Arc<SettingsStore>>,
+    ) -> Arc<Self> {
+        let game = Arc::new(Self {
+            db: RwLock::new(db.clone()),
             settings,
-            state: Mutex::new(state),
+            state: Mutex::default(),
             viewers: Mutex::default(),
             changed: watch::Sender::new(0),
             notices: broadcast::Sender::new(64),
-        })
+        });
+        game.switch(db, snapshot);
+        game
+    }
+
+    /// Uses another database from now on (switching modes), with its data.
+    pub fn switch(&self, db: Arc<Db>, snapshot: Snapshot) {
+        let mut state = self.state.lock().unwrap();
+        *self.db.write().unwrap() = db;
+        Self::take(&mut state, snapshot);
+        drop(state);
+        self.changed.send_modify(|v| *v += 1);
+    }
+
+    /// Takes what was read from the database again (the Worker may have
+    /// changed something), unless `unchanged` says this side wrote meanwhile.
+    pub fn reload(&self, snapshot: Snapshot, unchanged: impl FnOnce() -> bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if !unchanged() {
+            return false;
+        }
+        let before = (state.accounts.clone(), state.gifts.gifts.len());
+        Self::take(&mut state, snapshot);
+        let changed = before != (state.accounts.clone(), state.gifts.gifts.len());
+        drop(state);
+        if changed {
+            self.changed.send_modify(|v| *v += 1);
+        }
+        true
+    }
+
+    fn take(state: &mut GameState, snapshot: Snapshot) {
+        state.shadow = Shadow {
+            accounts: snapshot.accounts.clone(),
+            predictions: snapshot.predictions.clone(),
+            gifts: snapshot.gifts.clone(),
+        };
+        state.accounts = snapshot.accounts;
+        state.predictions = snapshot.predictions;
+        state.gifts = snapshot.gifts;
+        state.notices = snapshot.notices;
+    }
+
+    pub fn db(&self) -> Arc<Db> {
+        self.db.read().unwrap().clone()
+    }
+
+    /// Whether a stream runs. When the last one stops, betting closes on
+    /// every open prediction.
+    pub fn set_streaming(&self, streaming: bool) {
+        let mut state = self.state.lock().unwrap();
+        if state.streaming == streaming {
+            return;
+        }
+        state.streaming = streaming;
+        if streaming {
+            return;
+        }
+        let mut locked = 0;
+        for p in &mut state.predictions.predictions {
+            if p.state == State::Open {
+                p.state = State::Locked;
+                locked += 1;
+            }
+        }
+        if locked == 0 {
+            return;
+        }
+        self.save_predictions(&mut state);
+        drop(state);
+        tracing::info!(locked, "no stream any more: betting closed");
+        self.changed(Vec::new(), Vec::new());
+    }
+
+    pub fn streaming(&self) -> bool {
+        self.state.lock().unwrap().streaming
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
@@ -276,16 +366,22 @@ impl Game {
         self.notices.subscribe()
     }
 
-    fn save_accounts(&self, state: &GameState) {
-        save(&self.dir.join("accounts.json"), &state.accounts);
+    fn save_accounts(&self, state: &mut GameState) {
+        let stmts = store::diff_accounts(&state.shadow.accounts, &state.accounts);
+        state.shadow.accounts = state.accounts.clone();
+        self.db().push(stmts);
     }
 
-    fn save_predictions(&self, state: &GameState) {
-        save(&self.dir.join("predictions.json"), &state.predictions);
+    fn save_predictions(&self, state: &mut GameState) {
+        let stmts = store::diff_predictions(&state.shadow.predictions, &state.predictions);
+        state.shadow.predictions = state.predictions.clone();
+        self.db().push(stmts);
     }
 
-    fn save_gifts(&self, state: &GameState) {
-        save(&self.dir.join("gifts.json"), &state.gifts);
+    fn save_gifts(&self, state: &mut GameState) {
+        let stmts = store::diff_gifts(&state.shadow.gifts, &state.gifts);
+        state.shadow.gifts = state.gifts.clone();
+        self.db().push(stmts);
     }
 
     /// After a change: wake the viewer pages, send notices, note it for Wrapped.
@@ -295,7 +391,7 @@ impl Game {
             let _ = self.notices.send(notice);
         }
         if let Some(settings) = &self.settings {
-            wrapped::record(settings, &lines);
+            wrapped::record(&self.db(), settings, &lines);
         }
     }
 
@@ -310,10 +406,7 @@ impl Game {
     pub fn create_account(&self, username: &str, password: &str) -> Result<String, String> {
         let username = clean_username(username)?;
         if password.chars().count() < crate::auth::MIN_PASSWORD_CHARS {
-            return Err(format!(
-                "Use at least {} characters for the password.",
-                crate::auth::MIN_PASSWORD_CHARS
-            ));
+            return Err(short_password());
         }
         let taken = || format!("\"{username}\" is taken. Pick another name or log in.");
         if self
@@ -326,7 +419,7 @@ impl Game {
         {
             return Err(taken());
         }
-        let hash = crate::auth::hash_password(password).map_err(|e| e.to_string())?;
+        let hash = hash_password(password);
         let mut state = self.state.lock().unwrap();
         if state.accounts.find(&username).is_some() {
             return Err(taken());
@@ -340,67 +433,73 @@ impl Game {
             created: now(),
         });
         let token = Self::add_login(&mut state, &username);
-        self.save_accounts(&state);
+        self.save_accounts(&mut state);
         drop(state);
         tracing::info!(%username, "account created");
         self.changed(Vec::new(), Vec::new());
         Ok(token)
     }
 
+    /// Adds a login; returns its cookie token (only its hash is kept).
     fn add_login(state: &mut GameState, username: &str) -> String {
         let token = random_token();
         let cutoff = now().saturating_sub(LOGIN_IDLE_SECS);
         state.accounts.logins.retain(|l| l.last_used >= cutoff);
         state.accounts.logins.push(Login {
-            token: token.clone(),
+            token: token_hash(&token),
             username: username.to_owned(),
             last_used: now(),
         });
         token
     }
 
-    /// Checks a password and logs the account in. Returns the login token
-    /// (`None`: wrong name or password). Slow: call from a blocking task.
-    pub fn login(&self, username: &str, password: &str) -> Option<String> {
+    /// Checks a password and logs the account in. Returns the login token.
+    /// Slow (hashing): call from a blocking task.
+    pub fn login(&self, username: &str, password: &str) -> Result<String, LoginFailure> {
         let (name, hash) = {
             let state = self.state.lock().unwrap();
-            let account = state.accounts.find(username)?;
+            let account = state.accounts.find(username).ok_or(LoginFailure::Wrong)?;
             (account.username.clone(), account.hash.clone())
         };
+        if hash.is_empty() {
+            return Err(LoginFailure::NeedsPassword);
+        }
         if !crate::auth::verify_password(password, &hash) {
-            return None;
+            return Err(LoginFailure::Wrong);
         }
         let mut state = self.state.lock().unwrap();
-        state.accounts.find(&name)?;
+        state.accounts.find(&name).ok_or(LoginFailure::Wrong)?;
         let token = Self::add_login(&mut state, &name);
-        self.save_accounts(&state);
-        Some(token)
+        self.save_accounts(&mut state);
+        Ok(token)
     }
 
     pub fn logout(&self, token: &str) {
+        let key = token_hash(token);
         let mut state = self.state.lock().unwrap();
         let before = state.accounts.logins.len();
-        state.accounts.logins.retain(|l| l.token != token);
+        state.accounts.logins.retain(|l| l.token != key);
         if state.accounts.logins.len() != before {
-            self.save_accounts(&state);
+            self.save_accounts(&mut state);
         }
     }
 
     /// The account a login token belongs to.
     pub fn user_of_token(&self, token: &str) -> Option<String> {
+        let key = token_hash(token);
         let mut state = self.state.lock().unwrap();
         let cutoff = now().saturating_sub(LOGIN_IDLE_SECS);
         let login = state
             .accounts
             .logins
             .iter_mut()
-            .find(|l| l.token == token && l.last_used >= cutoff)?;
+            .find(|l| l.token == key && l.last_used >= cutoff)?;
         // Saved at most once a day (a lost refresh only shortens the login).
         let stale = now().saturating_sub(login.last_used) > 24 * 3600;
         login.last_used = now();
         let username = login.username.clone();
         if stale {
-            self.save_accounts(&state);
+            self.save_accounts(&mut state);
         }
         state.accounts.find(&username).map(|a| a.username.clone())
     }
@@ -430,6 +529,7 @@ impl Game {
         let account = state.accounts.find(username)?;
         Some(AccountView {
             username: account.username.clone(),
+            needs_password: account.hash.is_empty(),
             points: account.points,
             opted_out: account.opted_out,
             blocked: account.blocked_from_creating,
@@ -445,7 +545,7 @@ impl Game {
             .find_mut(username)
             .ok_or("No such account.")?;
         account.opted_out = opted_out;
-        self.save_accounts(&state);
+        self.save_accounts(&mut state);
         drop(state);
         self.changed(Vec::new(), Vec::new());
         Ok(())
@@ -485,7 +585,7 @@ impl Game {
         if lines.is_empty() {
             return;
         }
-        self.save_accounts(&state);
+        self.save_accounts(&mut state);
         drop(state);
         self.changed(Vec::new(), lines);
     }
@@ -503,6 +603,9 @@ impl Game {
 
     /// Why this account can't buy a question now (`None`: it can).
     fn buy_problem(state: &GameState, account: &Account) -> Option<String> {
+        if !state.streaming {
+            return Some(NO_STREAM_BET.into());
+        }
         if account.opted_out {
             return Some("Turn predictions on first.".into());
         }
@@ -540,6 +643,12 @@ impl Game {
     ) -> Result<u64, String> {
         let (question, answers) = predictions::clean(question, answers)?;
         let mut state = self.state.lock().unwrap();
+        if !state.streaming {
+            return Err(match actor {
+                Actor::Phil => NO_STREAM_START.into(),
+                Actor::User(_) => NO_STREAM_BET.into(),
+            });
+        }
         if Self::unresolved(&state) >= MAX_UNRESOLVED {
             return Err(format!(
                 "{MAX_UNRESOLVED} questions are running already. Resolve one first."
@@ -594,9 +703,9 @@ impl Game {
             created: now(),
             ended: None,
         });
-        self.save_predictions(&state);
+        self.save_predictions(&mut state);
         if matches!(actor, Actor::User(_)) {
-            self.save_accounts(&state);
+            self.save_accounts(&mut state);
         }
         drop(state);
         tracing::info!(id, %by, "prediction started");
@@ -613,6 +722,9 @@ impl Game {
     /// answer only.
     pub fn bet(&self, user: &str, id: u64, answer: usize, amount: u64) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
+        if !state.streaming {
+            return Err(NO_STREAM_BET.into());
+        }
         let account = state.accounts.find(user).ok_or("Log in to bet.")?;
         if account.opted_out {
             return Err("Turn predictions on first.".into());
@@ -650,8 +762,8 @@ impl Game {
         if let Some(account) = state.accounts.find_mut(&name) {
             account.points -= amount;
         }
-        self.save_predictions(&state);
-        self.save_accounts(&state);
+        self.save_predictions(&mut state);
+        self.save_accounts(&mut state);
         drop(state);
         let (ts, tz) = Self::line_time();
         let line = Line::Bet {
@@ -694,7 +806,7 @@ impl Game {
             return Err("Betting has ended already.".into());
         }
         prediction.state = State::Locked;
-        self.save_predictions(&state);
+        self.save_predictions(&mut state);
         drop(state);
         self.changed(Vec::new(), Vec::new());
         Ok(())
@@ -771,8 +883,8 @@ impl Game {
                 .map_or(0, |p| p.got)
         });
         Self::credit(&mut state, &payouts);
-        self.save_predictions(&state);
-        self.save_accounts(&state);
+        self.save_predictions(&mut state);
+        self.save_accounts(&mut state);
         drop(state);
         tracing::info!(id, %answer, "prediction resolved");
         self.changed(notices, vec![line]);
@@ -811,8 +923,8 @@ impl Game {
             .collect();
         let line = Self::pred_line(prediction, |b| b.amount);
         Self::credit(&mut state, &payouts);
-        self.save_predictions(&state);
-        self.save_accounts(&state);
+        self.save_predictions(&mut state);
+        self.save_accounts(&mut state);
         drop(state);
         self.changed(notices, vec![line]);
         Ok(())
@@ -849,8 +961,8 @@ impl Game {
             tracing::warn!(id, ?shortfalls, "refund couldn't take back all winnings");
         }
         Self::find_mut(&mut state, id)?.shortfalls = shortfalls;
-        self.save_predictions(&state);
-        self.save_accounts(&state);
+        self.save_predictions(&mut state);
+        self.save_accounts(&mut state);
         drop(state);
         let notices = deltas
             .into_iter()
@@ -958,8 +1070,8 @@ impl Game {
             dashboard: false,
             taken: false,
         });
-        self.save_accounts(&state);
-        self.save_gifts(&state);
+        self.save_accounts(&mut state);
+        self.save_gifts(&mut state);
         drop(state);
         tracing::info!(from = %giver, to = %receiver, amount, "points gifted");
         let text = match &message {
@@ -1022,6 +1134,7 @@ impl Game {
             .iter()
             .map(|a| UserRow {
                 username: a.username.clone(),
+                needs_password: a.hash.is_empty(),
                 points: a.points,
                 blocked: a.blocked_from_creating,
                 opted_out: a.opted_out,
@@ -1077,7 +1190,7 @@ impl Game {
             before.saturating_sub(amount.unsigned_abs())
         };
         let (name, after) = (account.username.clone(), account.points);
-        self.save_accounts(&state);
+        self.save_accounts(&mut state);
         // Listed with the friends' gifts (what really moved; not in Wrapped).
         state.gifts.gifts.push(Gift {
             from: String::new(),
@@ -1088,7 +1201,7 @@ impl Game {
             dashboard: true,
             taken: after < before,
         });
-        self.save_gifts(&state);
+        self.save_gifts(&mut state);
         drop(state);
         let text = if after >= before {
             format!("Phil gave you {} ★.", after - before)
@@ -1114,35 +1227,139 @@ impl Game {
             .find_mut(username)
             .ok_or("No such account.")?;
         account.blocked_from_creating = blocked;
-        self.save_accounts(&state);
+        self.save_accounts(&mut state);
         drop(state);
         self.changed(Vec::new(), Vec::new());
         Ok(())
     }
 
-    /// Sets a new password and logs the account out everywhere. Slow
-    /// (hashing): call from a blocking task.
-    pub fn set_password(&self, username: &str, password: &str) -> Result<(), String> {
+    /// Sets the account's password (the friend's own choice: from the
+    /// prompt while still logged in, or a password link), logs it out
+    /// everywhere else and returns a new login token. Slow (hashing).
+    pub fn set_password(&self, username: &str, password: &str) -> Result<String, String> {
         if password.chars().count() < crate::auth::MIN_PASSWORD_CHARS {
-            return Err(format!(
-                "Use at least {} characters.",
-                crate::auth::MIN_PASSWORD_CHARS
-            ));
+            return Err(short_password());
         }
-        let hash = crate::auth::hash_password(password).map_err(|e| e.to_string())?;
+        let hash = hash_password(password);
         let mut state = self.state.lock().unwrap();
         let account = state
             .accounts
             .find_mut(username)
             .ok_or("No such account.")?;
         account.hash = hash;
+        let name = account.username.clone();
         let key = fold(username);
         state.accounts.logins.retain(|l| fold(&l.username) != key);
-        self.save_accounts(&state);
+        let token = Self::add_login(&mut state, &name);
+        self.save_accounts(&mut state);
         drop(state);
         self.viewers.lock().unwrap().retain(|_, u| fold(u) != key);
+        tracing::info!(user = %name, "account password set");
         self.changed(Vec::new(), Vec::new());
-        Ok(())
+        Ok(token)
+    }
+
+    /// Makes a one-time link for setting this account's password (replacing
+    /// an earlier one). Returns the link's token; only its hash is stored.
+    pub fn password_link(&self, username: &str) -> Result<String, String> {
+        let name_key = {
+            let state = self.state.lock().unwrap();
+            fold(
+                &state
+                    .accounts
+                    .find(username)
+                    .ok_or("No such account.")?
+                    .username,
+            )
+        };
+        let token = random_token();
+        self.db().push(vec![
+            sql!(
+                "DELETE FROM password_links WHERE name_key = ?1 OR expires < CAST(?2 AS INTEGER)",
+                name_key,
+                now()
+            ),
+            sql!(
+                "INSERT INTO password_links (token_hash, name_key, expires) \
+                 VALUES (?1, ?2, CAST(?3 AS INTEGER))",
+                token_hash(&token),
+                name_key,
+                now() + LINK_VALID_SECS
+            ),
+        ]);
+        Ok(token)
+    }
+
+    /// The account a password link is for, if it still works.
+    pub async fn link_account(&self, token: &str) -> Option<String> {
+        let db = self.db();
+        // A link made a moment ago may still be on its way to D1.
+        let _ = db.flush().await;
+        let rows = db
+            .rows(sql!(
+                "SELECT name_key FROM password_links \
+                 WHERE token_hash = ?1 AND expires >= CAST(?2 AS INTEGER)",
+                token_hash(token),
+                now()
+            ))
+            .await
+            .ok()?;
+        let key = crate::db::text(rows.first()?, "name_key");
+        let state = self.state.lock().unwrap();
+        state.accounts.find(&key).map(|a| a.username.clone())
+    }
+
+    /// Uses a password link: sets the password and logs the account in.
+    /// Returns the account and its login token.
+    pub async fn use_password_link(
+        self: &Arc<Self>,
+        token: &str,
+        password: &str,
+    ) -> Result<(String, String), String> {
+        let name = self.link_account(token).await.ok_or(LINK_INVALID)?;
+        if password.chars().count() < crate::auth::MIN_PASSWORD_CHARS {
+            return Err(short_password());
+        }
+        let game = self.clone();
+        let (user, pw) = (name.clone(), password.to_owned());
+        let login = tokio::task::spawn_blocking(move || game.set_password(&user, &pw))
+            .await
+            .map_err(|e| e.to_string())??;
+        self.db().push(vec![sql!(
+            "DELETE FROM password_links WHERE token_hash = ?1",
+            token_hash(token)
+        )]);
+        Ok((name, login))
+    }
+
+    /// Whether this account has no password yet (brought over from 1.x).
+    pub fn needs_password(&self, username: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .accounts
+            .find(username)
+            .is_some_and(|a| a.hash.is_empty())
+    }
+
+    /// Notices that waited for this friend (gifts while the PC was off),
+    /// handed out once.
+    pub fn take_notices(&self, username: &str) -> Vec<String> {
+        let key = fold(username);
+        let mut state = self.state.lock().unwrap();
+        let (mine, rest): (Vec<StoredNotice>, Vec<StoredNotice>) =
+            std::mem::take(&mut state.notices)
+                .into_iter()
+                .partition(|n| n.name_key == key);
+        state.notices = rest;
+        drop(state);
+        if !mine.is_empty() {
+            self.db().push(
+                mine.iter()
+                    .map(|n| sql!("DELETE FROM notices WHERE id = CAST(?1 AS INTEGER)", n.id))
+                    .collect(),
+            );
+        }
+        mine.into_iter().map(|n| n.text).collect()
     }
 
     /// Deletes an account. Its points are gone; its bets stay in their pots.
@@ -1156,7 +1373,7 @@ impl Game {
         }
         state.accounts.logins.retain(|l| fold(&l.username) != key);
         state.progress.remove(&key);
-        self.save_accounts(&state);
+        self.save_accounts(&mut state);
         drop(state);
         self.viewers.lock().unwrap().retain(|_, u| fold(u) != key);
         tracing::info!(%username, "account deleted");
@@ -1165,20 +1382,22 @@ impl Game {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;
 
-    fn game() -> (Arc<Game>, PathBuf) {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static N: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "only-phil-game-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        (Game::load(dir.clone(), None), dir)
+    /// A game on a fresh in-memory database, with a stream running.
+    async fn game() -> (Arc<Game>, Arc<Db>) {
+        let db = Db::memory();
+        crate::db::schema::migrate(&db).await.unwrap();
+        let game = reopen(&db).await;
+        game.set_streaming(true);
+        (game, db)
+    }
+
+    /// The game as the next start reads it from the database.
+    async fn reopen(db: &Arc<Db>) -> Arc<Game> {
+        Game::open(db.clone(), store::load(db).await.unwrap(), None)
     }
 
     fn give(game: &Game, user: &str, points: u64) {
@@ -1199,9 +1418,9 @@ mod tests {
         a.iter().map(|s| s.to_string()).collect()
     }
 
-    #[test]
-    fn friends_gift_points_to_each_other() {
-        let (game, dir) = game();
+    #[tokio::test]
+    async fn friends_gift_points_to_each_other() {
+        let (game, db) = game().await;
         game.create_account("Max", "pass1").unwrap();
         game.create_account("Anna", "pass1").unwrap();
         give(&game, "Max", 1000);
@@ -1230,19 +1449,18 @@ mod tests {
         );
         assert_eq!(game.other_names("anna"), ["Max"]);
         // Kept across a restart, newest first.
-        let reloaded = Game::load(dir.clone(), None);
+        let reloaded = reopen(&db).await;
         assert_eq!(reloaded.gifts(), game.gifts());
         assert_eq!(reloaded.gifts().len(), 3);
         assert_eq!(
             (points(&reloaded, "Max"), points(&reloaded, "Anna")),
             (1, 9)
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn gifts_never_take_points_or_go_negative() {
-        let (game, dir) = game();
+    #[tokio::test]
+    async fn gifts_never_take_points_or_go_negative() {
+        let (game, _db) = game().await;
         game.create_account("Max", "pass1").unwrap();
         game.create_account("Anna", "pass1").unwrap();
         give(&game, "Max", 100);
@@ -1275,12 +1493,11 @@ mod tests {
         // Blocked from asking questions: may still gift.
         game.set_blocked("Max", true).unwrap();
         assert_eq!(game.gift("Max", "Anna", 100, ""), Ok(0));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn phil_gives_and_takes_points_never_below_zero() {
-        let (game, dir) = game();
+    #[tokio::test]
+    async fn phil_gives_and_takes_points_never_below_zero() {
+        let (game, db) = game().await;
         game.create_account("Max", "pass1").unwrap();
         let mut notices = game.notices();
         assert_eq!(game.give_points("max", 500), Ok(500));
@@ -1303,13 +1520,13 @@ mod tests {
         );
         assert!(game.give_points("Nobody", 5).is_err());
         drop(game);
-        assert_eq!(points(&Game::load(dir.clone(), None), "Max"), 0);
-        let _ = std::fs::remove_dir_all(dir);
+        let again = reopen(&db).await;
+        assert_eq!(points(&again, "Max"), 0);
     }
 
-    #[test]
-    fn accounts_log_in_and_survive_a_restart() {
-        let (game, dir) = game();
+    #[tokio::test]
+    async fn accounts_log_in_and_survive_a_restart() {
+        let (game, db) = game().await;
         let token = game.create_account(" Max ", "pass1").unwrap();
         assert_eq!(game.user_of_token(&token).as_deref(), Some("Max"));
         assert!(
@@ -1321,7 +1538,8 @@ mod tests {
             game.create_account("Anna", "abc").is_err(),
             "password too short"
         );
-        assert!(game.login("MAX", "wrong").is_none());
+        assert_eq!(game.login("MAX", "wrong"), Err(LoginFailure::Wrong));
+        assert_eq!(game.login("Nobody", "pass1"), Err(LoginFailure::Wrong));
         let second = game.login("MAX", "pass1").unwrap();
         assert_ne!(token, second);
         game.logout(&token);
@@ -1329,18 +1547,181 @@ mod tests {
         give(&game, "Max", 1234);
         game.set_opt_out("Max", true).unwrap();
         drop(game);
-        let game = Game::load(dir.clone(), None);
+        let game = reopen(&db).await;
         assert_eq!(game.user_of_token(&second).as_deref(), Some("Max"));
         let view = game.view("max").unwrap();
         assert_eq!((view.points, view.opted_out), (1234, true));
-        let stored = std::fs::read_to_string(dir.join("accounts.json")).unwrap();
-        assert!(!stored.contains("pass1"), "only the hash is stored");
-        let _ = std::fs::remove_dir_all(dir);
+        let stored = format!(
+            "{:?}",
+            db.query(vec![
+                sql!("SELECT * FROM accounts"),
+                sql!("SELECT * FROM logins")
+            ])
+            .await
+            .unwrap()
+        );
+        assert!(
+            !stored.contains("pass1"),
+            "only the password's hash is stored"
+        );
+        assert!(
+            !stored.contains(&second),
+            "only the login token's hash is stored"
+        );
     }
 
-    #[test]
-    fn points_count_per_account_while_watching() {
-        let (game, dir) = game();
+    /// The rules the Worker has too (cloudflare/hosted/test-vectors.json).
+    #[tokio::test]
+    async fn rules_match_the_workers() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../cloudflare/hosted/test-vectors.json"))
+                .unwrap();
+        let m = &v["messages"];
+        assert_eq!(m["wrong_login"], WRONG_LOGIN);
+        assert_eq!(m["needs_password"], NEEDS_PASSWORD);
+        assert_eq!(m["link_invalid"], LINK_INVALID);
+        assert_eq!(m["short_password"], short_password());
+        for case in v["usernames"].as_array().unwrap() {
+            let got = clean_username(case["in"].as_str().unwrap());
+            match case["ok"].as_str() {
+                Some(ok) => assert_eq!(got.as_deref(), Ok(ok)),
+                None => assert_eq!(got.unwrap_err(), case["error"].as_str().unwrap()),
+            }
+        }
+        for case in v["gift_messages"].as_array().unwrap() {
+            let out = clean_message(case["in"].as_str().unwrap()).unwrap_or_default();
+            assert_eq!(out, case["out"].as_str().unwrap());
+        }
+        let (accounts, _db) = game().await;
+        for (i, case) in v["passwords"].as_array().unwrap().iter().enumerate() {
+            let result =
+                accounts.create_account(&format!("P{i}"), case["password"].as_str().unwrap());
+            match case["error"].as_str() {
+                Some(e) => assert_eq!(result.unwrap_err(), e),
+                None => assert!(result.is_ok()),
+            }
+        }
+        for case in v["gifts"].as_array().unwrap().iter().skip(1) {
+            let (game, _db) = game().await;
+            game.create_account("Max", "pass1").unwrap();
+            game.create_account("Anna", "pass1").unwrap();
+            give(&game, "Max", case["balance"].as_u64().unwrap());
+            let mut notices = game.notices();
+            let result = game.gift(
+                "Max",
+                case["to"].as_str().unwrap(),
+                case["amount"].as_u64().unwrap(),
+                case["message"].as_str().unwrap_or(""),
+            );
+            match case["error"].as_str() {
+                Some(e) => assert_eq!(result.unwrap_err(), e),
+                None => {
+                    assert_eq!(result, Ok(case["after"].as_u64().unwrap()));
+                    assert_eq!(
+                        notices.try_recv().unwrap().text,
+                        case["notice"].as_str().unwrap()
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn accounts_without_a_password_get_one_by_link_or_prompt() {
+        let (game, db) = game().await;
+        // As the 1.x import tool leaves them: no hash, still logged in somewhere.
+        db.push(vec![
+            sql!("INSERT INTO accounts (name_key, username, hash, points) VALUES ('max', 'Max', '', 300)"),
+            sql!(
+                "INSERT INTO logins (token_hash, name_key, last_used) VALUES (?1, 'max', CAST(?2 AS INTEGER))",
+                token_hash("old-cookie"),
+                now()
+            ),
+        ]);
+        let game = {
+            drop(game);
+            reopen(&db).await
+        };
+        assert_eq!(game.login("max", ""), Err(LoginFailure::NeedsPassword));
+        assert_eq!(
+            game.login("max", "anything"),
+            Err(LoginFailure::NeedsPassword)
+        );
+        assert!(game.view("Max").unwrap().needs_password);
+        // Still logged in: the friend sets it right there.
+        assert_eq!(game.user_of_token("old-cookie").as_deref(), Some("Max"));
+        assert!(game.set_password("Max", "abc").is_err(), "too short");
+        let fresh = game.set_password("Max", "secret1").unwrap();
+        assert!(
+            game.user_of_token("old-cookie").is_none(),
+            "other logins end"
+        );
+        assert_eq!(game.user_of_token(&fresh).as_deref(), Some("Max"));
+        assert!(!game.view("Max").unwrap().needs_password);
+        assert!(game.login("max", "secret1").is_ok());
+
+        // A password link: one use, the newest link only.
+        let first = game.password_link("max").unwrap();
+        let link = game.password_link("MAX").unwrap();
+        assert_eq!(game.link_account(&first).await, None, "replaced");
+        assert_eq!(game.link_account(&link).await.as_deref(), Some("Max"));
+        assert_eq!(
+            game.use_password_link(&link, "ab").await.unwrap_err(),
+            short_password()
+        );
+        let (name, login) = game.use_password_link(&link, "newpass").await.unwrap();
+        assert_eq!(name, "Max");
+        assert_eq!(game.user_of_token(&login).as_deref(), Some("Max"));
+        assert!(game.login("max", "secret1").is_err());
+        assert!(game.login("max", "newpass").is_ok());
+        assert_eq!(
+            game.use_password_link(&link, "again1").await.unwrap_err(),
+            LINK_INVALID
+        );
+        assert!(game.password_link("Nobody").is_err());
+        // Expired links don't work.
+        let late = game.password_link("max").unwrap();
+        db.push(vec![sql!("UPDATE password_links SET expires = 1")]);
+        assert_eq!(game.link_account(&late).await, None);
+        let again = reopen(&db).await;
+        assert_eq!(points(&again, "Max"), 300);
+    }
+
+    #[tokio::test]
+    async fn predictions_need_a_running_stream() {
+        let (game, _db) = game().await;
+        game.create_account("Max", "pass1").unwrap();
+        give(&game, "Max", 5000);
+        let q = || answers(&["Yes", "No"]);
+        game.set_streaming(false);
+        assert_eq!(
+            game.create(&Actor::Phil, "Rain?", &q(), None).unwrap_err(),
+            NO_STREAM_START
+        );
+        assert_eq!(
+            game.create(&Actor::User("Max".into()), "Rain?", &q(), Some(0))
+                .unwrap_err(),
+            NO_STREAM_BET
+        );
+        assert!(!game.view("Max").unwrap().can_buy);
+        game.set_streaming(true);
+        let id = game.create(&Actor::Phil, "Rain?", &q(), None).unwrap();
+        game.bet("Max", id, 0, 100).unwrap();
+        // The last stream stops: betting closes, the question stays.
+        game.set_streaming(false);
+        assert_eq!(game.history()[0].prediction.state, State::Locked);
+        assert_eq!(game.bet("Max", id, 0, 100).unwrap_err(), NO_STREAM_BET);
+        // A new stream doesn't reopen it; Phil can still end it without one.
+        game.set_streaming(true);
+        assert!(game.bet("Max", id, 0, 100).unwrap_err().contains("ended"));
+        game.set_streaming(false);
+        game.resolve(&Actor::Phil, id, 0).unwrap();
+        assert_eq!(points(&game, "Max"), 5000);
+    }
+
+    #[tokio::test]
+    async fn points_count_per_account_while_watching() {
+        let (game, _db) = game().await;
         game.create_account("Max", "pass1").unwrap();
         game.create_account("Anna", "pass1").unwrap();
         let interval = award_interval_secs();
@@ -1355,12 +1736,11 @@ mod tests {
         game.award(&watching, interval * 2);
         assert_eq!(points(&game, "Max"), 3 * AWARD);
         assert_eq!(points(&game, "Anna"), 0);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn bets_resolve_and_refund() {
-        let (game, dir) = game();
+    #[tokio::test]
+    async fn bets_resolve_and_refund() {
+        let (game, _db) = game().await;
         for name in ["Max", "Anna", "Jonas"] {
             game.create_account(name, "pass1").unwrap();
             give(&game, name, 1000);
@@ -1414,12 +1794,11 @@ mod tests {
             }]
         );
         assert!(game.refund(id).is_err(), "only once");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn cancelling_gives_stakes_back_nobody_on_the_winner_loses_them() {
-        let (game, dir) = game();
+    #[tokio::test]
+    async fn cancelling_gives_stakes_back_nobody_on_the_winner_loses_them() {
+        let (game, _db) = game().await;
         game.create_account("Max", "pass1").unwrap();
         give(&game, "Max", 500);
         let a = game
@@ -1439,12 +1818,11 @@ mod tests {
         assert_eq!(points(&game, "Max"), 300);
         assert!(game.cancel(b).is_err());
         assert!(game.refund(b).is_err(), "cancelled: nothing to undo");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn buying_questions_and_limits() {
-        let (game, dir) = game();
+    #[tokio::test]
+    async fn buying_questions_and_limits() {
+        let (game, _db) = game().await;
         game.create_account("Max", "pass1").unwrap();
         game.create_account("Anna", "pass1").unwrap();
         give(&game, "Max", 999);
@@ -1486,12 +1864,11 @@ mod tests {
         game.create(&Actor::Phil, "Q2?", &q(), None).unwrap();
         game.create(&Actor::Phil, "Q3?", &q(), None).unwrap();
         assert!(game.create(&Actor::Phil, "Q4?", &q(), None).is_err());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn predictions_survive_a_restart_with_the_whole_history() {
-        let (game, dir) = game();
+    #[tokio::test]
+    async fn predictions_survive_a_restart_with_the_whole_history() {
+        let (game, db) = game().await;
         for i in 0..60 {
             let id = game
                 .create(&Actor::Phil, &format!("Q{i}?"), &answers(&["a", "b"]), None)
@@ -1499,7 +1876,8 @@ mod tests {
             game.cancel(id).unwrap();
         }
         drop(game);
-        let game = Game::load(dir.clone(), None);
+        let game = reopen(&db).await;
+        game.set_streaming(true);
         let history = game.history();
         assert_eq!(history.len(), 60, "nothing is dropped");
         assert_eq!(history[0].prediction.question, "Q59?");
@@ -1507,6 +1885,5 @@ mod tests {
             .create(&Actor::Phil, "New?", &answers(&["a", "b"]), None)
             .unwrap();
         assert_eq!(id, 61);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

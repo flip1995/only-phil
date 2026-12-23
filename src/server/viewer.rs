@@ -20,7 +20,7 @@ use super::AppState;
 use super::assets;
 use crate::auth::{self, SESSION_COOKIE};
 use crate::config::Transport;
-use crate::game::{ACCOUNT_COOKIE, Actor, LOGIN_IDLE_SECS};
+use crate::game::{ACCOUNT_COOKIE, Actor, LOGIN_IDLE_SECS, LoginFailure};
 use crate::media::PausedStreams;
 use crate::transport::cloudflare::RelayHandle;
 use crate::transport::direct::ViewerId;
@@ -39,7 +39,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/account/opt-out", post(set_opt_out))
         .route("/api/account/gift", post(gift))
         .route("/api/accounts/names", get(account_names))
-        .route("/api/predictions", post(buy_prediction))
+        .route("/api/account/password", post(set_own_password))
+        .route("/api/account/notices", post(take_notices))
+        .route("/api/password-link", post(password_link))
+        .route("/api/password-link/use", post(use_password_link))
+        .route(
+            "/api/predictions",
+            get(running_predictions).post(buy_prediction),
+        )
         .route("/api/predictions/{id}/bet", post(bet))
         .route("/api/predictions/{id}/lock", post(lock_prediction))
         .route("/api/predictions/{id}/resolve", post(resolve_prediction))
@@ -60,13 +67,26 @@ async fn via_tunnel(
 ) -> Response {
     if request.headers().contains_key("cf-ray") {
         state.tunnel.origin_ok();
+        let host = request
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .filter(|h| {
+                !h.is_empty()
+                    && h.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+            });
+        if let Some(host) = host {
+            *super::TUNNEL_HOST.lock().unwrap() = Some(host.to_ascii_lowercase());
+        }
     }
     next.run(request).await
 }
 
 async fn static_file(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
     match uri.path().trim_start_matches('/') {
-        "" | "index.html" => index_page(&state, &headers),
+        // The password-link page is part of the viewer page.
+        "" | "index.html" | "password" => index_page(&state, &headers),
         "wrapped" | "wrapped/" => assets::serve("wrapped.html"),
         // The control panel is only served on the control port.
         "control.html" => StatusCode::NOT_FOUND.into_response(),
@@ -128,6 +148,8 @@ async fn session(State(state): State<AppState>, headers: HeaderMap) -> Response 
     let body = Json(json!({
         "authenticated": is_logged_in(&state, &headers),
         "wrapped_button": state.settings.get().wrapped_button,
+        // The Worker answers `true` while the PC is off (hosted mode).
+        "offline": false,
     }));
     // Every page load renews valid logins in the browser, too.
     let mut cookies = Vec::new();
@@ -203,23 +225,35 @@ async fn wrapped(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     use crate::wrapped::summary::summarize_for;
-    let dir = crate::wrapped::dir(&state.settings);
+    let db = state.game.db();
     let button = state.settings.get().wrapped_button;
     // Only the asking friend's own numbers.
     let me = account_of(&state, &headers);
     let sample = query.sample.is_some_and(|s| s != "0");
-    let result = tokio::task::spawn_blocking(move || {
-        let mut years = crate::wrapped::years(&dir);
-        let current = crate::wrapped::current_year();
-        if !years.contains(&current) {
-            years.insert(0, current);
+    let current = crate::wrapped::current_year();
+    let year = query.year.unwrap_or(current);
+    let (mut years, lines) = match (
+        crate::wrapped::years(&db).await,
+        if sample {
+            Ok(Vec::new())
+        } else {
+            crate::wrapped::read_year(&db, year).await
+        },
+    ) {
+        (Ok(years), Ok(lines)) => (years, lines),
+        (Err(e), _) | (_, Err(e)) => {
+            return (StatusCode::SERVICE_UNAVAILABLE, e.to_string()).into_response();
         }
-        let year = query.year.unwrap_or(current);
+    };
+    if !years.contains(&current) {
+        years.insert(0, current);
+    }
+    let result = tokio::task::spawn_blocking(move || {
         let (mut summary, you) = if sample {
             let me = crate::wrapped::sample::SAMPLE_YOU;
             summarize_for(year, crate::wrapped::sample::lines(year), Some(me))
         } else {
-            summarize_for(year, crate::wrapped::read_year(&dir, year), me.as_deref())
+            summarize_for(year, lines, me.as_deref())
         };
         summary.sample = sample;
         json!({ "summary": summary, "you": you, "years": years, "button": button })
@@ -268,7 +302,12 @@ async fn login(
         )
             .into_response();
     }
-    let Some(hash) = state.settings.get().password_hash else {
+    let Some(hash) = state
+        .settings
+        .get()
+        .password_hash
+        .filter(|h| auth::is_password_hash(h))
+    else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "error": "Phil hasn't set a password yet." })),
@@ -623,14 +662,22 @@ async fn account_login(
         return too_many(wait);
     }
     let game = state.game.clone();
-    let token = tokio::task::spawn_blocking(move || game.login(&req.username, &req.password))
+    let result = tokio::task::spawn_blocking(move || game.login(&req.username, &req.password))
         .await
-        .ok()
-        .flatten();
-    let Some(token) = token else {
-        state.sessions.limiter.failed(client, Instant::now());
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        return fail(StatusCode::UNAUTHORIZED, "Wrong name or password.");
+        .unwrap_or(Err(LoginFailure::Wrong));
+    let token = match result {
+        Ok(token) => token,
+        Err(LoginFailure::NeedsPassword) => {
+            return fail(
+                StatusCode::UNAUTHORIZED,
+                LoginFailure::NeedsPassword.message(),
+            );
+        }
+        Err(failure) => {
+            state.sessions.limiter.failed(client, Instant::now());
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            return fail(StatusCode::UNAUTHORIZED, failure.message());
+        }
     };
     state.sessions.limiter.succeeded(client);
     let user = state.game.user_of_token(&token);
@@ -712,7 +759,102 @@ fn respond<T: serde::Serialize>(result: Result<T, String>) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct NewPassword {
+    password: String,
+}
+
+/// A friend still logged in on an account without a password (from 1.x)
+/// sets one.
+async fn set_own_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<NewPassword>,
+) -> Response {
+    let user = match require_account(&state, &headers) {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if !state.game.needs_password(&user) {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "Your account has a password already.",
+        );
+    }
+    let game = state.game.clone();
+    let name = user.clone();
+    let result = tokio::task::spawn_blocking(move || game.set_password(&name, &req.password)).await;
+    match result {
+        Ok(Ok(token)) => logged_in_to(&state, &headers, token, Some(user)),
+        Ok(Err(message)) => fail(StatusCode::BAD_REQUEST, &message),
+        Err(e) => fail(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+/// Notices that waited for this friend (gifts made while the PC was off).
+async fn take_notices(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match require_account(&state, &headers) {
+        Ok(user) => Json(json!({ "notices": state.game.take_notices(&user) })).into_response(),
+        Err(response) => response,
+    }
+}
+
+#[derive(Deserialize)]
+struct LinkRequest {
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    password: String,
+}
+
+/// Which account a password link is for (the page shows the name).
+async fn password_link(State(state): State<AppState>, Json(req): Json<LinkRequest>) -> Response {
+    match state.game.link_account(&req.token).await {
+        Some(username) => Json(json!({ "username": username })).into_response(),
+        None => fail(StatusCode::BAD_REQUEST, crate::game::LINK_INVALID),
+    }
+}
+
+/// Sets the password with a link and logs the account in. Works without
+/// the viewer password: the link is the secret.
+async fn use_password_link(
+    State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(req): Json<LinkRequest>,
+) -> Response {
+    let client = client_ip(peer.map(|Extension(ConnectInfo(addr))| addr), &headers);
+    if let Err(wait) = state.sessions.limiter.check(client, Instant::now()) {
+        return too_many(wait);
+    }
+    match state
+        .game
+        .use_password_link(&req.token, &req.password)
+        .await
+    {
+        Ok((username, token)) => (
+            [(header::SET_COOKIE, account_cookie(&token))],
+            Json(json!({ "username": username })),
+        )
+            .into_response(),
+        Err(message) => {
+            if message == crate::game::LINK_INVALID {
+                state.sessions.limiter.failed(client, Instant::now());
+            }
+            fail(StatusCode::BAD_REQUEST, &message)
+        }
+    }
+}
+
 // ---------- Predictions ----------
+
+/// The running predictions (the page normally gets them over the WebSocket).
+async fn running_predictions(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match require_account(&state, &headers) {
+        Ok(user) => Json(json!({ "predictions": state.game.views_for(&user) })).into_response(),
+        Err(response) => response,
+    }
+}
 
 #[derive(Deserialize)]
 struct BuyPrediction {

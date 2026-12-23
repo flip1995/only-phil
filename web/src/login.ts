@@ -72,3 +72,66 @@ export function showLogin(app: HTMLElement, onSuccess: () => void, notice = "", 
   app.replaceChildren(form);
   input.focus();
 }
+
+/** The page a password link opens (`/password#<token>`): the friend sets
+ * their account password. Phil only passed on the link. */
+export async function showPasswordLink(app: HTMLElement) {
+  const token = location.hash.slice(1);
+  // Keep the token out of the address bar (and screenshots).
+  history.replaceState(null, "", "/password");
+  const title = el("h1", { className: "logo" }, el("img", { src: "/wordmark.svg", alt: "OnlyPhil" }));
+  const error = el("p", { className: "error" });
+  let username: string;
+  try {
+    ({ username } = await post<{ username: string }>("/api/password-link", { token }));
+  } catch (err) {
+    app.replaceChildren(
+      el("div", { className: "login" }, title, error, el("a", { href: "/", className: "button" }, "To the stream")),
+    );
+    error.textContent = (err as Error).message;
+    return;
+  }
+  const password = el("input", {
+    type: "password",
+    placeholder: "New password (at least 4 characters)",
+    autocomplete: "new-password",
+    autofocus: true,
+  });
+  const again = el("input", { type: "password", placeholder: "The same again", autocomplete: "new-password" });
+  const form = el(
+    "form",
+    { className: "login" },
+    title,
+    el("p", {}, `Set a password for ${username}`),
+    el("p", { className: "hint" }, "Only you know it. Afterwards, this link doesn't work any more."),
+    el("input", { type: "text", value: username, autocomplete: "username", hidden: true, readOnly: true }),
+    password,
+    again,
+    el("button", { className: "primary", type: "submit" }, "Save password"),
+    error,
+  );
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    error.textContent = "";
+    if (password.value !== again.value) {
+      error.textContent = "The two passwords differ.";
+      return;
+    }
+    try {
+      await post("/api/password-link/use", { token, password: password.value });
+      app.replaceChildren(
+        el(
+          "div",
+          { className: "login" },
+          title,
+          el("p", {}, `Saved. You're logged in as ${username}.`),
+          el("a", { href: "/", className: "button primary" }, "To the stream"),
+        ),
+      );
+    } catch (err) {
+      error.textContent = (err as Error).message;
+    }
+  });
+  app.replaceChildren(form);
+  password.focus();
+}

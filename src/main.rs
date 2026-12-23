@@ -12,7 +12,9 @@ pub const BUILD: &str = match option_env!("GITHUB_SHA") {
 
 mod auth;
 mod config;
+mod db;
 mod game;
+mod hosted;
 mod media;
 mod net;
 mod platform;
@@ -121,12 +123,32 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
     let tunnel = net::tunnel::Tunnel::start(settings.clone(), http.clone());
     let dyndns = net::dyndns::DynDns::start(settings.clone(), http.clone());
 
-    let game = game::Game::load(settings.data_dir(), Some(settings.clone()));
+    let (db, snapshot) = hosted::open(&settings).await?;
+    tracing::info!(
+        "data: {}",
+        if db.is_hosted() {
+            "Cloudflare D1 (hosted mode)".to_owned()
+        } else {
+            settings
+                .data_dir()
+                .join(db::LOCAL_FILE)
+                .display()
+                .to_string()
+        }
+    );
+    db::set_current(db.clone());
+    wrapped::take_exits(&db, &settings.data_dir());
+    let sessions = Arc::new(Sessions::open(db.clone(), snapshot.sessions.clone()));
+    let game = game::Game::open(db.clone(), snapshot, Some(settings.clone()));
+    hosted::publish_site(settings.clone());
+    hosted::start(db, game.clone(), sessions.clone(), settings.clone());
+    {
+        let settings = settings.clone();
+        tokio::spawn(async move { hosted::redeploy_if_outdated(&settings).await });
+    }
     let state = AppState {
         settings: settings.clone(),
-        sessions: Arc::new(Sessions::load(
-            settings.data_dir().join("viewer-logins.json"),
-        )),
+        sessions,
         game: game.clone(),
         registry: registry.clone(),
         transport,
@@ -137,6 +159,7 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
 
     wrapped::start_collector(settings.clone(), registry.clone());
     start_points(game.clone(), registry.clone());
+    watch_streams(game.clone(), registry.clone());
 
     if current.web_access == WebAccess::DynDns {
         start_https(&state, &settings);
@@ -206,6 +229,10 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
     // Stop all sources before exiting: closes browsers we started and gives
     // apps their speakers back.
     tokio::task::spawn_blocking(move || registry.stop_all()).await?;
+    // Hosted mode: send what D1 doesn't have yet (the rest waits in a file).
+    if let Some(db) = db::current().filter(|db| db.is_hosted()) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), db.flush()).await;
+    }
     tracing::info!("only-phil stopped");
     served?;
     Ok(())
@@ -328,6 +355,21 @@ fn install_crash_handler() {
         }
         default_hook(info);
     }));
+}
+
+/// Predictions run during streams only: tells the game whether one runs.
+fn watch_streams(game: Arc<game::Game>, registry: Arc<Registry>) {
+    tokio::spawn(async move {
+        let mut streams = registry.subscribe();
+        loop {
+            let running = !streams.borrow_and_update().is_empty();
+            let game = game.clone();
+            let _ = tokio::task::spawn_blocking(move || game.set_streaming(running)).await;
+            if streams.changed().await.is_err() {
+                return;
+            }
+        }
+    });
 }
 
 /// Points for watching: every few seconds, the accounts with a stream open

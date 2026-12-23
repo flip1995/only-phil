@@ -40,3 +40,17 @@ fn cache_control(path: &str) -> &'static str {
         "no-cache"
     }
 }
+
+/// Every embedded file: path, MIME type, contents (for the hosted Worker).
+pub fn all() -> Vec<(String, String, std::borrow::Cow<'static, [u8]>)> {
+    Assets::iter()
+        .filter_map(|path| {
+            let file = Assets::get(&path)?;
+            Some((
+                path.to_string(),
+                file.metadata.mimetype().to_owned(),
+                file.data,
+            ))
+        })
+        .collect()
+}

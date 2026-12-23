@@ -1,15 +1,22 @@
-//! Viewer password and login sessions.
+//! Passwords, the viewer password's logins, and cookie tokens.
+//!
+//! Passwords are PBKDF2-HMAC-SHA256 hashes
+//! (`$pbkdf2-sha256$i=<rounds>$<salt>$<hash>`, base64 without padding): the
+//! Cloudflare Worker checks the same hashes with Web Crypto while the PC is
+//! off. Cookie tokens are random; only their SHA-256 is stored.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use argon2::Argon2;
-use argon2::password_hash::phc::PasswordHash;
-use argon2::password_hash::{PasswordHasher, PasswordVerifier};
-use serde::{Deserialize, Serialize};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use sha2::{Digest as _, Sha256};
+
+use crate::db::Db;
+use crate::db::store::diff_sessions;
 
 /// Name of the session cookie on the viewer port.
 pub const SESSION_COOKIE: &str = "op_session";
@@ -18,32 +25,100 @@ pub const SESSION_COOKIE: &str = "op_session";
 /// browser keeps a cookie. Every visit renews it.
 pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(400 * 24 * 60 * 60);
 
-pub fn hash_password(password: &str) -> anyhow::Result<String> {
-    let hash = Argon2::default()
-        .hash_password(password.as_bytes())
-        .map_err(|e| anyhow::anyhow!("failed to hash password: {e}"))?;
-    Ok(hash.to_string())
+/// PBKDF2 rounds for new hashes (Cloudflare Workers allow at most 100 000).
+pub const PBKDF2_ROUNDS: u32 = 100_000;
+const PREFIX: &str = "$pbkdf2-sha256$";
+
+fn pbkdf2(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
+    let mac = Hmac::<Sha256>::new_from_slice(password).expect("HMAC takes any key");
+    let mut first = mac.clone();
+    first.update(salt);
+    first.update(&1u32.to_be_bytes());
+    let mut u: [u8; 32] = first.finalize().into_bytes().into();
+    let mut out = u;
+    for _ in 1..rounds {
+        let mut next = mac.clone();
+        next.update(&u);
+        u = next.finalize().into_bytes().into();
+        for (o, b) in out.iter_mut().zip(u) {
+            *o ^= b;
+        }
+    }
+    out
+}
+
+pub fn hash_password(password: &str) -> String {
+    let salt: [u8; 16] = rand::random();
+    hash_with(password, &salt, PBKDF2_ROUNDS)
+}
+
+fn hash_with(password: &str, salt: &[u8], rounds: u32) -> String {
+    let hash = pbkdf2(password.as_bytes(), salt, rounds);
+    format!(
+        "{PREFIX}i={rounds}${}${}",
+        STANDARD_NO_PAD.encode(salt),
+        STANDARD_NO_PAD.encode(hash)
+    )
+}
+
+/// Whether `hash` is a password hash this version can check.
+pub fn is_password_hash(hash: &str) -> bool {
+    parse(hash).is_some()
+}
+
+fn parse(hash: &str) -> Option<(u32, Vec<u8>, Vec<u8>)> {
+    let rest = hash.strip_prefix(PREFIX)?;
+    let mut parts = rest.split('$');
+    let rounds: u32 = parts.next()?.strip_prefix("i=")?.parse().ok()?;
+    let decode = |s: &str| STANDARD_NO_PAD.decode(s.trim_end_matches('=')).ok();
+    let salt = decode(parts.next()?)?;
+    let expected = decode(parts.next()?)?;
+    (parts.next().is_none() && (1..=10_000_000).contains(&rounds) && expected.len() == 32)
+        .then_some((rounds, salt, expected))
 }
 
 pub fn verify_password(password: &str, hash: &str) -> bool {
-    let Ok(parsed) = PasswordHash::new(hash) else {
+    let Some((rounds, salt, expected)) = parse(hash) else {
         return false;
     };
-    Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .is_ok()
+    let actual = pbkdf2(password.as_bytes(), &salt, rounds);
+    // Constant time: every byte is compared.
+    actual
+        .iter()
+        .zip(&expected)
+        .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+        == 0
 }
 
-/// The shortest password the control panel accepts for new passwords.
+/// The shortest password the pages accept for new passwords.
 pub const MIN_PASSWORD_CHARS: usize = 4;
 
-/// Viewer logins. Kept in `viewer-logins.json` (when given a path), so
-/// friends stay logged in across restarts; a new viewer password logs
-/// everybody out and empties the file.
+/// What is stored for a cookie token: its SHA-256, in hex.
+pub fn token_hash(token: &str) -> String {
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn random_token() -> String {
+    let bytes: [u8; 32] = rand::random();
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Default)]
+struct SessionState {
+    /// Token hash → Unix seconds of its last use.
+    tokens: HashMap<String, u64>,
+    /// What the database has (see [`crate::db::store`]).
+    shadow: HashMap<String, u64>,
+}
+
+/// Viewer logins, kept in the database so friends stay logged in across
+/// restarts; a new viewer password logs everybody out.
 pub struct Sessions {
-    /// Token → Unix seconds of its last use.
-    tokens: Mutex<HashMap<String, u64>>,
-    path: Option<PathBuf>,
+    state: Mutex<SessionState>,
+    db: RwLock<Option<Arc<Db>>>,
     /// Bumped when everybody is logged out; open viewer connections watch it.
     generation: tokio::sync::watch::Sender<u64>,
     pub limiter: LoginLimiter,
@@ -52,87 +127,83 @@ pub struct Sessions {
 impl Default for Sessions {
     fn default() -> Self {
         Self {
-            tokens: Mutex::default(),
-            path: None,
+            state: Mutex::default(),
+            db: RwLock::new(None),
             generation: tokio::sync::watch::Sender::new(0),
             limiter: LoginLimiter::default(),
         }
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct SavedSessions {
-    tokens: HashMap<String, u64>,
-}
-
 impl Sessions {
-    /// Sessions saved in `path` (missing or broken: none).
-    pub fn load(path: PathBuf) -> Self {
-        let saved: SavedSessions = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        let mut tokens = saved.tokens;
-        let cutoff = now().saturating_sub(SESSION_IDLE_TIMEOUT.as_secs());
-        tokens.retain(|_, last| *last >= cutoff);
-        Self {
-            tokens: Mutex::new(tokens),
-            path: Some(path),
-            ..Self::default()
-        }
+    /// The logins read from `db` (expired ones dropped).
+    pub fn open(db: Arc<Db>, tokens: HashMap<String, u64>) -> Self {
+        let sessions = Self::default();
+        sessions.switch(db, tokens);
+        sessions
     }
 
-    fn save(&self, tokens: &HashMap<String, u64>) {
-        let Some(path) = &self.path else {
+    /// Uses another database from now on (switching modes), with its logins.
+    pub fn switch(&self, db: Arc<Db>, tokens: HashMap<String, u64>) {
+        let mut state = self.state.lock().unwrap();
+        *self.db.write().unwrap() = Some(db);
+        state.shadow = tokens.clone();
+        state.tokens = tokens;
+        let cutoff = now().saturating_sub(SESSION_IDLE_TIMEOUT.as_secs());
+        state.tokens.retain(|_, last| *last >= cutoff);
+        self.save(&mut state);
+    }
+
+    /// Takes the logins read from the database again (the Worker may have
+    /// added some), unless `unchanged` says something changed meanwhile.
+    pub fn reload(&self, tokens: HashMap<String, u64>, unchanged: impl FnOnce() -> bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if !unchanged() {
+            return false;
+        }
+        state.shadow = tokens.clone();
+        state.tokens = tokens;
+        true
+    }
+
+    fn save(&self, state: &mut SessionState) {
+        let Some(db) = self.db.read().unwrap().clone() else {
             return;
         };
-        let saved = SavedSessions {
-            tokens: tokens.clone(),
-        };
-        let written = (|| {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(
-                &tmp,
-                serde_json::to_string(&saved).map_err(std::io::Error::other)?,
-            )?;
-            std::fs::rename(&tmp, path)
-        })();
-        if let Err(e) = written {
-            tracing::warn!("couldn't save the viewer logins: {e}");
-        }
+        let stmts = diff_sessions(&state.shadow, &state.tokens);
+        state.shadow = state.tokens.clone();
+        db.push(stmts);
     }
 
     /// Creates a new session and returns its token.
     pub fn create(&self) -> String {
         let token = random_token();
-        let mut tokens = self.tokens.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         let now = now();
         let cutoff = now.saturating_sub(SESSION_IDLE_TIMEOUT.as_secs());
-        tokens.retain(|_, last| *last >= cutoff);
-        tokens.insert(token.clone(), now);
-        self.save(&tokens);
+        state.tokens.retain(|_, last| *last >= cutoff);
+        state.tokens.insert(token_hash(&token), now);
+        self.save(&mut state);
         token
     }
 
     /// Checks a token and renews it (saved at most once a day).
     pub fn validate(&self, token: &str) -> bool {
-        let mut tokens = self.tokens.lock().unwrap();
+        let key = token_hash(token);
+        let mut state = self.state.lock().unwrap();
         let now = now();
-        match tokens.get_mut(token) {
+        match state.tokens.get_mut(&key) {
             Some(last) if now.saturating_sub(*last) < SESSION_IDLE_TIMEOUT.as_secs() => {
                 let stale = now.saturating_sub(*last) > 24 * 3600;
                 *last = now;
                 if stale {
-                    self.save(&tokens);
+                    self.save(&mut state);
                 }
                 true
             }
             Some(_) => {
-                tokens.remove(token);
-                self.save(&tokens);
+                state.tokens.remove(&key);
+                self.save(&mut state);
                 false
             }
             None => false,
@@ -142,10 +213,10 @@ impl Sessions {
     /// Logs everybody out, e.g. after the password changed. Open viewer
     /// connections are closed too (they watch [`Self::logged_out`]).
     pub fn clear(&self) {
-        let mut tokens = self.tokens.lock().unwrap();
-        tokens.clear();
-        self.save(&tokens);
-        drop(tokens);
+        let mut state = self.state.lock().unwrap();
+        state.tokens.clear();
+        self.save(&mut state);
+        drop(state);
         self.generation.send_modify(|g| *g += 1);
     }
 
@@ -239,11 +310,6 @@ impl LoginLimiter {
     }
 }
 
-fn random_token() -> String {
-    let bytes: [u8; 32] = rand::random();
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// Extracts a cookie value from a `Cookie` header.
 pub fn cookie_value<'a>(header: &'a str, name: &str) -> Option<&'a str> {
     header.split(';').find_map(|pair| {
@@ -258,10 +324,43 @@ mod tests {
 
     #[test]
     fn password_hash_verifies() {
-        let hash = hash_password("hunter42").unwrap();
+        let hash = hash_password("hunter42");
+        assert!(hash.starts_with("$pbkdf2-sha256$i=100000$"));
         assert!(verify_password("hunter42", &hash));
         assert!(!verify_password("hunter43", &hash));
         assert!(!verify_password("hunter42", "not a hash"));
+        assert!(!verify_password("", ""));
+        // 1.x hashes (Argon2) aren't accepted any more.
+        assert!(!is_password_hash(
+            "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGg"
+        ));
+    }
+
+    #[test]
+    fn hashes_match_the_workers() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../cloudflare/hosted/test-vectors.json")).unwrap();
+        for case in vectors["hashes"].as_array().unwrap() {
+            let (password, hash) = (
+                case["password"].as_str().unwrap(),
+                case["hash"].as_str().unwrap(),
+            );
+            assert!(verify_password(password, hash), "{hash}");
+            assert!(!verify_password("wrong", hash));
+            let (rounds, salt, _) = parse(hash).unwrap();
+            assert_eq!(hash_with(password, &salt, rounds), hash, "same encoding");
+        }
+    }
+
+    #[test]
+    fn pbkdf2_matches_the_rfc_7914_vector() {
+        // RFC 7914 §11: P = "passwd", S = "salt", c = 1, dkLen = 64 (first 32 bytes).
+        let out = pbkdf2(b"passwd", b"salt", 1);
+        let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
+        );
     }
 
     #[test]
@@ -275,16 +374,20 @@ mod tests {
         assert!(!sessions.validate(&token));
     }
 
-    #[test]
-    fn sessions_survive_a_restart_until_cleared() {
-        let dir = std::env::temp_dir().join(format!("only-phil-sessions-{}", random_token()));
-        let path = dir.join("viewer-logins.json");
-        let token = Sessions::load(path.clone()).create();
-        let reloaded = Sessions::load(path.clone());
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn sessions_survive_a_restart_until_cleared() {
+        let db = Db::memory();
+        crate::db::schema::migrate(&db).await.unwrap();
+        let load = || async { crate::db::store::load(&db).await.unwrap().sessions };
+        let token = Sessions::open(db.clone(), load().await).create();
+        let stored = load().await;
+        assert!(stored.contains_key(&token_hash(&token)));
+        assert!(!stored.contains_key(&token), "only the hash is stored");
+        let reloaded = Sessions::open(db.clone(), stored);
         assert!(reloaded.validate(&token));
         reloaded.clear();
-        assert!(!Sessions::load(path).validate(&token));
-        let _ = std::fs::remove_dir_all(dir);
+        assert!(!Sessions::open(db.clone(), load().await).validate(&token));
     }
 
     #[test]

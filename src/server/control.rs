@@ -33,7 +33,7 @@ pub fn router(state: AppState, port: u16) -> Router {
         .route("/api/users", get(users))
         .route("/api/users/{name}", delete(delete_user))
         .route("/api/users/{name}/blocked", post(set_user_blocked))
-        .route("/api/users/{name}/password", post(set_user_password))
+        .route("/api/users/{name}/password-link", post(password_link))
         .route("/api/users/{name}/points", post(give_user_points))
         .route("/api/gifts", get(gifts))
         .route("/api/predictions", get(predictions).post(create_prediction))
@@ -57,6 +57,10 @@ pub fn router(state: AppState, port: u16) -> Router {
         .route("/api/tunnel/reinstall", post(reinstall_cloudflared))
         .route("/api/dyndns/test", post(test_dyndns))
         .route("/api/cloudflare/check-usage", post(check_usage))
+        .route("/api/hosting", get(hosting))
+        .route("/api/hosting/setup", post(setup_hosting))
+        .route("/api/hosting/local", post(hosting_to_local))
+        .route("/api/hosting/deploy", post(redeploy_hosting))
         .fallback(static_file)
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             guard(port, req, next)
@@ -186,23 +190,33 @@ async fn set_quality(
     Json(json!({ "quality": quality })).into_response()
 }
 
-/// Years with Wrapped data, and their file sizes.
-async fn wrapped_years(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let dir = crate::wrapped::dir(&state.settings);
-    let years: Vec<_> = crate::wrapped::years(&dir)
-        .into_iter()
-        .map(|year| {
-            let bytes =
-                std::fs::metadata(crate::wrapped::year_file(&dir, year)).map_or(0, |m| m.len());
-            json!({ "year": year, "bytes": bytes })
-        })
-        .collect();
-    Json(json!({ "years": years, "folder": dir.display().to_string() }))
+/// Years with Wrapped data, and their sizes.
+async fn wrapped_years(State(state): State<AppState>) -> Response {
+    let db = state.game.db();
+    match crate::wrapped::year_sizes(&db).await {
+        Ok(sizes) => {
+            let years: Vec<_> = sizes
+                .into_iter()
+                .map(|(year, lines, bytes)| json!({ "year": year, "lines": lines, "bytes": bytes }))
+                .collect();
+            let place = if db.is_hosted() {
+                "Cloudflare D1 (hosted mode)".to_owned()
+            } else {
+                state
+                    .settings
+                    .data_dir()
+                    .join(crate::db::LOCAL_FILE)
+                    .display()
+                    .to_string()
+            };
+            Json(json!({ "years": years, "folder": place })).into_response()
+        }
+        Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
+    }
 }
 
 async fn delete_wrapped_year(State(state): State<AppState>, Path(year): Path<i32>) -> Response {
-    let dir = crate::wrapped::dir(&state.settings);
-    match crate::wrapped::delete_year(&dir, year) {
+    match crate::wrapped::delete_year(&state.game.db(), year).await {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
         Err(e) => error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -245,14 +259,22 @@ async fn set_user_blocked(
     respond(state.game.set_blocked(&name, req.blocked))
 }
 
-async fn set_user_password(
-    State(state): State<AppState>,
-    Path(name): Path<String>,
-    Json(req): Json<SetPassword>,
-) -> Response {
-    let game = state.game.clone();
-    let result = tokio::task::spawn_blocking(move || game.set_password(&name, &req.password)).await;
-    respond(result.unwrap_or_else(|e| Err(e.to_string())))
+/// A one-time link with which the friend sets their own password (Phil
+/// never sees it). Replaces an earlier link for the account.
+async fn password_link(State(state): State<AppState>, Path(name): Path<String>) -> Response {
+    match state.game.password_link(&name) {
+        Ok(token) => {
+            let path = format!("/password#{token}");
+            let site = super::site_address(&state.settings);
+            Json(json!({
+                "link": site.map(|s| format!("{s}{path}")),
+                "path": path,
+                "valid_days": crate::game::LINK_VALID_SECS / 86_400,
+            }))
+            .into_response()
+        }
+        Err(e) => error(StatusCode::BAD_REQUEST, &e),
+    }
 }
 
 #[derive(Deserialize)]
@@ -282,6 +304,8 @@ async fn predictions(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(json!({
         "predictions": state.game.history(),
         "max_running": crate::game::MAX_UNRESOLVED,
+        // Predictions run during streams only.
+        "streaming": state.game.streaming(),
     }))
 }
 
@@ -430,8 +454,7 @@ async fn set_password(State(state): State<AppState>, Json(req): Json<SetPassword
         );
     }
     let hash = match tokio::task::spawn_blocking(move || auth::hash_password(&req.password)).await {
-        Ok(Ok(hash)) => hash,
-        Ok(Err(e)) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Ok(hash) => hash,
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
     if let Err(e) = state.settings.update(|s| s.password_hash = Some(hash)) {
@@ -613,6 +636,66 @@ async fn blocking_action(action: fn() -> anyhow::Result<()>) -> Response {
         Ok(Err(e)) => error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     }
+}
+
+// ---------- Hosting ----------
+
+/// Hosted mode's state for the control panel (never the API token).
+async fn hosting(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let settings = state.settings.get();
+    let h = &settings.hosting;
+    let db = state.game.db();
+    Json(json!({
+        "enabled": h.enabled && db.is_hosted(),
+        "account_id": if h.account_id.is_empty() { settings.cloudflare.account_id.clone() } else { h.account_id.clone() },
+        "database_id": h.database_id,
+        "hostname": if h.hostname.is_empty() {
+            super::site_address(&state.settings)
+                .map(|s| s.trim_start_matches("https://").to_owned())
+                .unwrap_or_default()
+        } else {
+            h.hostname.clone()
+        },
+        "token_set": h.api_token.is_some(),
+        "worker_version": h.worker_version,
+        "version": env!("CARGO_PKG_VERSION"),
+        "sync": db.is_hosted().then(|| db.status()),
+        "local_file": state.settings.data_dir().join(crate::db::LOCAL_FILE).display().to_string(),
+    }))
+}
+
+fn hosting_result(result: Result<Vec<String>, (Vec<String>, String)>) -> Response {
+    match result {
+        Ok(log) => Json(json!({ "ok": true, "log": log })).into_response(),
+        Err((log, message)) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": message, "log": log })),
+        )
+            .into_response(),
+    }
+}
+
+async fn setup_hosting(
+    State(state): State<AppState>,
+    Json(req): Json<crate::hosted::SetupRequest>,
+) -> Response {
+    hosting_result(crate::hosted::setup(&state.settings, &state.game, &state.sessions, req).await)
+}
+
+async fn hosting_to_local(State(state): State<AppState>) -> Response {
+    hosting_result(
+        crate::hosted::to_local(&state.settings, &state.game, &state.sessions)
+            .await
+            .map_err(|e| (Vec::new(), e)),
+    )
+}
+
+async fn redeploy_hosting(State(state): State<AppState>) -> Response {
+    hosting_result(
+        crate::hosted::redeploy(&state.settings)
+            .await
+            .map_err(|e| (Vec::new(), e)),
+    )
 }
 
 fn error(status: StatusCode, message: &str) -> Response {

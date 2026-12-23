@@ -1,0 +1,38 @@
+// The script as only-phil uploads it (pages built in): it must load in the
+// Workers runtime and serve the real pages. Run with ONLY_PHIL_WORKER_OUT
+// pointing at a script written by `cargo test write_script -- --ignored`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { Miniflare } from "miniflare";
+
+const path = process.env.ONLY_PHIL_WORKER_OUT;
+
+test("the uploaded script serves the real pages", { skip: !path && "ONLY_PHIL_WORKER_OUT not set" }, async () => {
+  const mf = new Miniflare({
+    modules: true,
+    script: readFileSync(path, "utf8"),
+    compatibilityDate: "2025-09-01",
+    d1Databases: ["DB"],
+    outboundService: () => new Response("down", { status: 530 }),
+  });
+  try {
+    const db = await mf.getD1Database("DB");
+    await db.prepare("CREATE TABLE site (key TEXT PRIMARY KEY, value TEXT NOT NULL)").run();
+    await db.prepare("INSERT INTO site VALUES ('active', '1')").run();
+    const index = await mf.dispatchFetch("https://stream.example.com/");
+    const html = await index.text();
+    assert.equal(index.status, 200);
+    assert.match(html, /https:\/\/stream\.example\.com\/preview\.png/);
+    const script = html.match(/src="(\/assets\/viewer-[^"]+\.js)"/)[1];
+    const js = await mf.dispatchFetch(`https://stream.example.com${script}`);
+    assert.equal(js.status, 200);
+    assert.match(js.headers.get("content-type"), /javascript/);
+    assert.ok((await js.text()).length > 100_000);
+    const png = await mf.dispatchFetch("https://stream.example.com/preview.png");
+    assert.deepEqual([...new Uint8Array(await png.arrayBuffer()).slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+    assert.equal((await mf.dispatchFetch("https://stream.example.com/control.html")).status, 404);
+  } finally {
+    await mf.dispose();
+  }
+});

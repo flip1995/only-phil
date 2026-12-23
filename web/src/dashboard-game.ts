@@ -20,6 +20,7 @@ type Prediction = {
 };
 type User = {
   username: string;
+  needs_password: boolean;
   points: number;
   blocked: boolean;
   opted_out: boolean;
@@ -87,6 +88,14 @@ const history = el("div", { className: "game-history" });
 const usersList = el("div");
 const usersStatus = el("p", { className: "hint" });
 const giftsList = el("div");
+/** Predictions run during streams only. */
+const startButton = el("button", { className: "primary", type: "submit" }, "Start prediction");
+const startHint = el("small", { className: "hint" });
+function showStreaming(streaming: boolean) {
+  startButton.disabled = !streaming;
+  startButton.title = streaming ? "" : "Start a stream first";
+  startHint.textContent = streaming ? "" : "Start a stream first. Betting closes when the last stream stops.";
+}
 let shownPredictions = "";
 let shownUsers = "";
 let shownGifts = "";
@@ -140,14 +149,14 @@ function createForm(): HTMLElement {
   addAnswer();
   const more = el("button", { type: "button" }, "+ Answer");
   more.addEventListener("click", addAnswer);
-  const start = el("button", { className: "primary", type: "submit" }, "Start prediction");
+  const start = startButton;
   const error = el("p", { className: "error" });
   const form = el(
     "form",
     { className: "game-create" },
     question,
     answers,
-    el("div", { className: "row" }, more, start),
+    el("div", { className: "row" }, more, start, startHint),
     error,
   );
   form.addEventListener("submit", async (e) => {
@@ -171,11 +180,12 @@ function createForm(): HTMLElement {
 /** `force`: redraw even while the cursor is in a section (after an action there). */
 export async function loadGame(force = false) {
   try {
-    const [{ predictions }, { users }, { gifts }] = await Promise.all([
-      api<{ predictions: Prediction[] }>("GET", "/api/predictions"),
+    const [{ predictions, streaming }, { users }, { gifts }] = await Promise.all([
+      api<{ predictions: Prediction[]; streaming: boolean }>("GET", "/api/predictions"),
       api<{ users: User[] }>("GET", "/api/users"),
       api<{ gifts: Gift[] }>("GET", "/api/gifts"),
     ]);
+    showStreaming(streaming);
     // Don't redraw under the streamer's cursor (typing), unless they just acted.
     const busy = (root: HTMLElement) => !force && root.contains(document.activeElement);
     const pKey = JSON.stringify(predictions);
@@ -341,7 +351,7 @@ function historyRow(p: Prediction, open: boolean): HTMLElement {
   return row;
 }
 
-/** The newest gifts (all of them are in gifts.json). */
+/** The newest gifts (all of them are kept). */
 const GIFTS_SHOWN = 50;
 
 function showGifts(gifts: Gift[]) {
@@ -401,10 +411,22 @@ function userRow(u: User): HTMLElement {
   mayAsk.addEventListener("change", () =>
     act(`/api/users/${name}/blocked`, { blocked: !mayAsk.checked }, usersStatus),
   );
-  const password = el("button", { title: "Set a new password (logs them out everywhere)" }, "Set password");
-  password.addEventListener("click", () => {
-    const value = prompt(`New password for ${u.username} (at least 4 characters):`);
-    if (value) act(`/api/users/${name}/password`, { password: value }, usersStatus);
+  // The friend sets their password themselves; Phil only passes on the link.
+  const password = el(
+    "button",
+    { title: "A one-time link (7 days) with which this friend sets a new password. Also for a forgotten password." },
+    "Password link",
+  );
+  password.addEventListener("click", async () => {
+    try {
+      const { link, path } = await api<{ link: string | null; path: string }>("POST", `/api/users/${name}/password-link`);
+      const full = link ?? `https://<your site>${path}`;
+      await navigator.clipboard?.writeText(full).catch(() => undefined);
+      prompt(`Send this link to ${u.username} (copied). It works once, for 7 days; a new link replaces it:`, full);
+      usersStatus.textContent = "";
+    } catch (err) {
+      usersStatus.textContent = (err as Error).message;
+    }
   });
   // Give (or with a minus, take) points.
   const amount = el("input", {
@@ -446,6 +468,7 @@ function userRow(u: User): HTMLElement {
       el("span", { className: `dot${u.online ? " online" : ""}`, title: u.online ? "Watching now" : "Not here" }),
       u.username,
       u.opted_out ? el("small", { className: "hint" }, " (predictions hidden)") : "",
+      u.needs_password ? el("small", { className: "hint" }, " (needs a new password: send a password link)") : "",
     ),
     el("td", {}, stars(u.points)),
     el("td", {}, mayAsk),

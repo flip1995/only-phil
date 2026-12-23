@@ -31,7 +31,8 @@ pub enum WebAccess {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Argon2 PHC string of the viewer password. `None` until one is set.
+    /// PBKDF2 hash of the viewer password ([`crate::auth`]). `None` until
+    /// one is set; a 1.x (Argon2) hash counts as not set.
     pub password_hash: Option<String>,
     /// Port of the viewer page (bound to 127.0.0.1; the Tunnel origin).
     pub viewer_port: u16,
@@ -60,6 +61,40 @@ pub struct Settings {
     /// Names given to streams, newest first: the dashboard offers them
     /// again, so the same show keeps the same name (and adds up in Wrapped).
     pub stream_names: Vec<String>,
+    /// Hosted mode: the data in Cloudflare D1 and a Worker serving the site
+    /// while the PC is off.
+    pub hosting: HostingSettings,
+}
+
+/// Hosted mode (see [`crate::hosted`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostingSettings {
+    /// The data is in D1 (else in the local SQLite file).
+    pub enabled: bool,
+    pub account_id: String,
+    pub database_id: String,
+    /// Secret: API token with D1 and Workers permissions.
+    pub api_token: Option<String>,
+    /// The site's address, e.g. `stream.example.com`.
+    pub hostname: String,
+    /// The only-phil version whose Worker is deployed.
+    pub worker_version: String,
+}
+
+impl HostingSettings {
+    /// What [`crate::db::d1`] needs, if everything is there.
+    pub fn d1(&self) -> Option<crate::db::d1::D1Config> {
+        let token = self.api_token.clone()?;
+        (!self.account_id.is_empty() && !self.database_id.is_empty()).then(|| {
+            crate::db::d1::D1Config {
+                account_id: self.account_id.clone(),
+                database_id: self.database_id.clone(),
+                api_token: token,
+                api_base: crate::db::d1::API_BASE.to_owned(),
+            }
+        })
+    }
 }
 
 /// How many stream names the dashboard remembers.
@@ -325,6 +360,7 @@ impl Default for Settings {
             wrapped_collect: true,
             wrapped_button: false,
             stream_names: Vec::new(),
+            hosting: HostingSettings::default(),
         }
     }
 }
@@ -425,7 +461,10 @@ fn set_text(target: &mut String, value: Option<String>) {
 impl Settings {
     pub fn view(&self) -> SettingsView {
         SettingsView {
-            password_set: self.password_hash.is_some(),
+            password_set: self
+                .password_hash
+                .as_deref()
+                .is_some_and(crate::auth::is_password_hash),
             viewer_port: self.viewer_port,
             control_port: self.control_port,
             udp_port: self.udp_port,
@@ -809,7 +848,7 @@ mod tests {
         let store = SettingsStore::load(&path).unwrap();
         store
             .update(|s| {
-                s.password_hash = Some("hash".into());
+                s.password_hash = Some(crate::auth::hash_password("pass"));
                 s.apply(SettingsUpdate {
                     transport: Some(Transport::Cloudflare),
                     relay_ipv4: Some(true),
@@ -824,6 +863,12 @@ mod tests {
         assert_eq!(reloaded.transport, Transport::Cloudflare);
         assert_eq!(reloaded.udp_port, 50443);
         assert!(reloaded.view().password_set);
+        // A 1.x (Argon2) viewer password counts as not set: Phil sets it again.
+        let old = Settings {
+            password_hash: Some("$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".into()),
+            ..Settings::default()
+        };
+        assert!(!old.view().password_set);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
