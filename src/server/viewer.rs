@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use super::AppState;
 use super::assets;
 use crate::auth::{self, SESSION_COOKIE};
-use crate::config::Transport;
+use crate::config::{Transport, WebAccess};
 use crate::game::{ACCOUNT_COOKIE, Actor, LOGIN_IDLE_SECS, LoginFailure};
 use crate::media::PausedStreams;
 use crate::transport::cloudflare::RelayHandle;
@@ -61,6 +61,9 @@ pub fn router(state: AppState) -> Router {
 
 /// Requests through Cloudflare carry a `cf-ray` header: if one arrives, the
 /// tunnel reaches only-phil, so an earlier "502 Bad Gateway" warning is over.
+/// Its Host is the site's address (for password links), but only in Tunnel
+/// mode and from cloudflared on this PC: with DynDNS the page is public and
+/// anyone could send `cf-ray` with a Host of their choice.
 async fn via_tunnel(
     State(state): State<AppState>,
     request: axum::extract::Request,
@@ -68,9 +71,15 @@ async fn via_tunnel(
 ) -> Response {
     if request.headers().contains_key("cf-ray") {
         state.tunnel.origin_ok();
-        let host = request
-            .headers()
-            .get(header::HOST)
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(addr)| *addr);
+        let trusted = state.settings.get().web_access == WebAccess::Tunnel
+            && peer.is_none_or(|p| p.ip().is_loopback());
+        let host = trusted
+            .then(|| request.headers().get(header::HOST))
+            .flatten()
             .and_then(|h| h.to_str().ok())
             .filter(|h| {
                 !h.is_empty()
