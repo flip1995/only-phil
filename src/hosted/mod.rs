@@ -350,10 +350,13 @@ pub async fn setup(
     } else {
         log.push("This PC has no data yet; using what is in D1 already.".into());
     }
+    // Without `active` for now: if the upload or the routes fail, a Worker
+    // from an earlier setup must not start serving this copy.
     d1.query(
-        site_values(settings, true)
+        site_values(settings, false)
             .iter()
             .map(|(k, v)| set_site(k, v))
+            .chain([set_site("active", 0)])
             .collect(),
     )
     .await
@@ -362,6 +365,9 @@ pub async fn setup(
     deploy(&api, &database_id, &hostname, &mut log)
         .await
         .map_err(|e| fail(&log, e))?;
+    d1.query(vec![set_site("active", 1)])
+        .await
+        .map_err(|e| fail(&log, e.to_string()))?;
 
     let hosting = HostingSettings {
         enabled: true,
@@ -371,9 +377,11 @@ pub async fn setup(
         hostname,
         worker_version: worker::fingerprint(),
     };
-    settings
-        .update(|s| s.hosting = hosting)
-        .map_err(|e| fail(&log, format!("{e:#}")))?;
+    if let Err(e) = settings.update(|s| s.hosting = hosting) {
+        // Still in local mode: the Worker goes back to the "PC is off" page.
+        let _ = d1.query(vec![set_site("active", 0)]).await;
+        return Err(fail(&log, format!("{e:#}")));
+    }
     let snapshot = store::load(&d1)
         .await
         .map_err(|e| fail(&log, e.to_string()))?;
