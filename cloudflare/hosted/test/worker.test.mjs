@@ -255,7 +255,7 @@ test("gift amounts must be whole and positive", async () => {
   }
 });
 
-test("accounts from 1.x set their own password", async () => {
+test("accounts without a password: prompt and password link", async () => {
   const { mf, db } = await setup();
   try {
     await db.prepare("INSERT INTO accounts (name_key, username, hash, points) VALUES ('max', 'Max', '', 300)").run();
@@ -263,6 +263,8 @@ test("accounts from 1.x set their own password", async () => {
     const b = await loggedIn(mf);
     const m = vectors.messages;
     assert.equal((await b.call("/api/account/login", { username: "max", password: "x" })).json.error, m.needs_password);
+    // Counts as a failed attempt (no fast listing of such accounts).
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM login_failures").first()).n, 1);
     b.jar.op_account = "old-cookie";
     assert.equal((await b.call("/api/account")).json.account.needs_password, true);
     assert.equal((await b.call("/api/account/password", { password: "abc" })).json.error, m.short_password);

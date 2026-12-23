@@ -668,12 +668,8 @@ async fn account_login(
         .unwrap_or(Err(LoginFailure::Wrong));
     let token = match result {
         Ok(token) => token,
-        Err(LoginFailure::NeedsPassword) => {
-            return fail(
-                StatusCode::UNAUTHORIZED,
-                LoginFailure::NeedsPassword.message(),
-            );
-        }
+        // "Needs a new password" counts as a failed attempt too, so nobody
+        // can list such accounts faster than they could guess passwords.
         Err(failure) => {
             state.sessions.limiter.failed(client, Instant::now());
             tokio::time::sleep(Duration::from_millis(500)).await;

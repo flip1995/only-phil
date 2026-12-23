@@ -336,7 +336,12 @@ async function accountLogin(db, ip, body) {
   const wait = await mustWait(db, ip);
   if (wait) return tooMany(wait);
   const row = await db.prepare("SELECT * FROM accounts WHERE name_key = ?1").bind(fold(body.username ?? "")).first();
-  if (row && !row.hash) return json({ error: MESSAGES.needsPassword }, 401);
+  if (row && !row.hash) {
+    // Counts as a failed attempt, so nobody can list such accounts faster
+    // than they could guess passwords.
+    await failed(db, ip);
+    return json({ error: MESSAGES.needsPassword }, 401);
+  }
   if (!row || !(await verifyPassword(String(body.password ?? ""), row.hash))) {
     await failed(db, ip);
     return json({ error: MESSAGES.wrongLogin }, 401);
