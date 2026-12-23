@@ -215,7 +215,11 @@ impl Sessions {
     pub fn clear(&self) {
         let mut state = self.state.lock().unwrap();
         state.tokens.clear();
-        self.save(&mut state);
+        state.shadow.clear();
+        // All of them, also logins the PC hasn't read yet (made by the Worker).
+        if let Some(db) = self.db.read().unwrap().clone() {
+            db.push(vec![crate::sql!("DELETE FROM viewer_sessions")]);
+        }
         drop(state);
         self.generation.send_modify(|g| *g += 1);
     }
@@ -388,6 +392,14 @@ mod tests {
         assert!(reloaded.validate(&token));
         reloaded.clear();
         assert!(!Sessions::open(db.clone(), load().await).validate(&token));
+        // Logins the PC never read (the Worker made them) end too.
+        db.push(vec![crate::sql!(
+            "INSERT INTO viewer_sessions (token_hash, last_used) VALUES (?1, CAST(?2 AS INTEGER))",
+            token_hash("worker-cookie"),
+            now()
+        )]);
+        Sessions::open(db.clone(), HashMap::new()).clear();
+        assert!(!Sessions::open(db.clone(), load().await).validate("worker-cookie"));
     }
 
     #[test]

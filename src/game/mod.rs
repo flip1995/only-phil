@@ -1273,6 +1273,12 @@ impl Game {
         let name = account.username.clone();
         let key = fold(username);
         state.accounts.logins.retain(|l| fold(&l.username) != key);
+        // Also logins the PC hasn't read yet (made by the Worker); before
+        // the new login below is written.
+        self.db().push(vec![sql!(
+            "DELETE FROM logins WHERE name_key = ?1",
+            key.clone()
+        )]);
         let token = Self::add_login(&mut state, &name);
         self.save_accounts(&mut state);
         drop(state);
@@ -1396,7 +1402,18 @@ impl Game {
         }
         state.accounts.logins.retain(|l| fold(&l.username) != key);
         state.progress.remove(&key);
+        state.notices.retain(|n| n.name_key != key);
         self.save_accounts(&mut state);
+        // Also rows the PC doesn't keep or hasn't read yet: a new account
+        // with the same name must not inherit them.
+        self.db().push(vec![
+            sql!("DELETE FROM logins WHERE name_key = ?1", key.clone()),
+            sql!(
+                "DELETE FROM password_links WHERE name_key = ?1",
+                key.clone()
+            ),
+            sql!("DELETE FROM notices WHERE name_key = ?1", key.clone()),
+        ]);
         drop(state);
         self.viewers.lock().unwrap().retain(|_, u| fold(u) != key);
         tracing::info!(%username, "account deleted");
@@ -1708,6 +1725,62 @@ mod tests {
         assert_eq!(game.link_account(&late).await, None);
         let again = reopen(&db).await;
         assert_eq!(points(&again, "Max"), 300);
+    }
+
+    /// Counts rows of `table` for `name_key`.
+    async fn rows_for(db: &Db, table: &str, key: &str) -> usize {
+        db.flush().await.unwrap();
+        db.rows(sql!(
+            &format!("SELECT 1 FROM {table} WHERE name_key = ?1"),
+            key.to_owned()
+        ))
+        .await
+        .unwrap()
+        .len()
+    }
+
+    #[tokio::test]
+    async fn new_password_and_delete_also_clear_rows_the_pc_never_read() {
+        let (game, db) = game().await;
+        game.create_account("Max", "pass1").unwrap();
+        // A login the Worker made while the PC wasn't looking.
+        let worker_login = || {
+            sql!(
+                "INSERT INTO logins (token_hash, name_key, last_used) VALUES (?1, 'max', CAST(?2 AS INTEGER))",
+                token_hash("worker-cookie"),
+                now()
+            )
+        };
+        db.push(vec![worker_login()]);
+        let fresh = game.set_password("Max", "newpass").unwrap();
+        assert_eq!(
+            rows_for(&db, "logins", "max").await,
+            1,
+            "only the new login"
+        );
+        let again = reopen(&db).await;
+        assert!(again.user_of_token("worker-cookie").is_none());
+        assert_eq!(again.user_of_token(&fresh).as_deref(), Some("Max"));
+
+        // Deleting: a waiting link, notices and unread logins go too, so a
+        // new "max" inherits nothing.
+        let link = game.password_link("Max").unwrap();
+        db.push(vec![
+            worker_login(),
+            sql!(
+                "INSERT INTO notices (name_key, text, at) VALUES ('max', 'Anna gave you 5 ★.', CAST(?1 AS INTEGER))",
+                now()
+            ),
+        ]);
+        game.delete("Max").unwrap();
+        for table in ["logins", "password_links", "notices"] {
+            assert_eq!(rows_for(&db, table, "max").await, 0, "{table}");
+        }
+        let game = reopen(&db).await;
+        game.create_account("max", "other1").unwrap();
+        assert_eq!(game.link_account(&link).await, None);
+        assert!(game.take_notices("max").is_empty());
+        assert!(game.user_of_token("worker-cookie").is_none());
     }
 
     #[tokio::test]
