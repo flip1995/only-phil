@@ -88,8 +88,15 @@ async function main() {
  * the PC is back (then the page reloads into the normal viewer). */
 class OfflineView {
   game = new GameUi(true);
+  private timer?: number;
 
   constructor(private wrappedButton = false) {}
+
+  /** Ends the polling: the page is replaced (login form or reload). */
+  private stop() {
+    window.clearInterval(this.timer);
+    this.timer = undefined;
+  }
 
   start() {
     const wrapped = this.wrappedButton
@@ -110,18 +117,21 @@ class OfflineView {
     );
     app.replaceChildren(el("div", { className: "viewer offline" }, toolbar, message, this.game.overlay, this.game.toasts));
     this.refresh();
-    setInterval(() => this.refresh(), 30_000);
+    this.timer = window.setInterval(() => this.refresh(), 30_000);
   }
 
   async refresh() {
     const session = await fetch("/api/session")
       .then((r) => r.json())
       .catch(() => undefined);
+    if (this.timer === undefined) return;
     if (session && !session.offline) {
+      this.stop();
       location.reload();
       return;
     }
     if (session && !session.authenticated) {
+      this.stop();
       showLogin();
       return;
     }
