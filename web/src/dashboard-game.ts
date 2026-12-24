@@ -2,81 +2,22 @@
 // predictions (including refunds), manage friends' accounts, and see every
 // gift between friends.
 
-type Bet = { user: string; answer: number; amount: number };
-type Prediction = {
-  id: number;
-  question: string;
-  answers: string[];
-  creator: string | null;
-  state: "open" | "locked" | "resolved" | "cancelled" | "refunded";
-  winner: number | null;
-  bets: Bet[];
-  payouts: { user: string; got: number }[];
-  shortfalls: { user: string; missing: number }[];
-  created: number;
-  ended: number | null;
-  pot: number;
-  pools: [number, number][];
-};
-type User = {
-  username: string;
-  points: number;
-  blocked: boolean;
-  opted_out: boolean;
-  created: number;
-  online: boolean;
-};
-
-/** `dashboard`: given (or with `taken`, taken away) with Give here. */
-type Gift = {
-  from: string;
-  to: string;
-  amount: number;
-  message?: string;
-  at: number;
-  dashboard?: boolean;
-  taken?: boolean;
-};
+import {
+  api,
+  el,
+  type Gift,
+  historyRow,
+  pools,
+  type Prediction,
+  STATE_KIND,
+  STATE_TEXT,
+  showGifts,
+  showUsers,
+  stars,
+  type User,
+} from "./game-lists";
 
 const MAX_ANSWERS = 6;
-
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Partial<HTMLElementTagNameMap[K]> = {},
-  ...children: (Node | string)[]
-): HTMLElementTagNameMap[K] {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
-}
-
-async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error ?? `${res.status} ${res.statusText}`);
-  return data as T;
-}
-
-const stars = (n: number) => `${n.toLocaleString("en-US")} ★`;
-const when = (unix: number | null) => (unix ? new Date(unix * 1000).toLocaleString() : "");
-const STATE_TEXT: Record<Prediction["state"], string> = {
-  open: "open",
-  locked: "betting closed",
-  resolved: "resolved",
-  cancelled: "cancelled",
-  refunded: "refunded",
-};
-const STATE_KIND: Record<Prediction["state"], string> = {
-  open: "ok",
-  locked: "warn",
-  resolved: "info",
-  cancelled: "warn",
-  refunded: "error",
-};
 
 export const predictionsSection = el("section");
 export const usersSection = el("section");
@@ -195,30 +136,42 @@ export async function loadGame(force = false) {
     const uKey = JSON.stringify(users);
     if (uKey !== shownUsers && !busy(usersList)) {
       shownUsers = uKey;
-      showUsers(users);
+      showUsers(usersList, users, { root: "/api", done: userActionDone });
     }
     const gKey = JSON.stringify(gifts);
     if (gKey !== shownGifts) {
       shownGifts = gKey;
-      showGifts(gifts);
+      showGifts(giftsList, gifts);
     }
   } catch (err) {
     predictionsStatus.textContent = (err as Error).message;
   }
 }
 
-async function act(path: string, body: unknown = {}, status = predictionsStatus) {
-  try {
-    await api("POST", path, body);
-    status.textContent = "";
-  } catch (err) {
-    status.textContent = (err as Error).message;
-  }
+/** Draws all lists again after an action. */
+function redraw() {
   shownPredictions = "";
   shownUsers = "";
   shownGifts = "";
   loadGame(true);
 }
+
+function userActionDone(error: string, changed: boolean) {
+  usersStatus.textContent = error;
+  if (changed) redraw();
+}
+
+async function act(path: string, body: unknown = {}) {
+  try {
+    await api("POST", path, body);
+    predictionsStatus.textContent = "";
+  } catch (err) {
+    predictionsStatus.textContent = (err as Error).message;
+  }
+  redraw();
+}
+
+const refund = (p: Prediction) => act(`/api/predictions/${p.id}/refund`);
 
 function showPredictions(all: Prediction[]) {
   const active = all.filter((p) => p.state === "open" || p.state === "locked");
@@ -229,27 +182,7 @@ function showPredictions(all: Prediction[]) {
     ...(active.length ? active.map(runningCard) : [el("p", { className: "hint" }, "No prediction is running.")]),
   );
   history.replaceChildren(
-    ...(done.length ? done.map((p) => historyRow(p, open.has(String(p.id)))) : [el("p", { className: "hint" }, "Nothing yet.")]),
-  );
-}
-
-function pools(p: Prediction): HTMLElement {
-  return el(
-    "div",
-    { className: "game-pools" },
-    ...p.answers.map((answer, i) => {
-      const [points, bettors] = p.pools[i] ?? [0, 0];
-      const share = p.pot ? Math.round((points / p.pot) * 100) : 0;
-      const fill = el("span", { className: "fill" });
-      fill.style.width = `${share}%`;
-      return el(
-        "div",
-        { className: `game-pool${p.winner === i ? " winner" : ""}` },
-        el("span", {}, answer),
-        el("span", { className: "hint" }, `${stars(points)} · ${bettors} · ${share}%`),
-        el("span", { className: "bar" }, fill),
-      );
-    }),
+    ...(done.length ? done.map((p) => historyRow(p, open.has(String(p.id)), refund)) : [el("p", { className: "hint" }, "Nothing yet.")]),
   );
 }
 
@@ -285,191 +218,5 @@ function runningCard(p: Prediction): HTMLElement {
     el("p", { className: "hint" }, `${p.creator ? `Bought by ${p.creator}` : "Your prediction"} · pot ${stars(p.pot)} · ${p.bets.length} ${p.bets.length === 1 ? "bet" : "bets"}`),
     pools(p),
     el("div", { className: "row" }, lock, winner, resolve, cancel),
-  );
-}
-
-function historyRow(p: Prediction, open: boolean): HTMLElement {
-  const winner = p.winner !== null ? p.answers[p.winner] : null;
-  const summary = el(
-    "summary",
-    {},
-    el("span", { className: "game-q" }, p.question),
-    el("span", { className: `badge ${STATE_KIND[p.state]}` }, STATE_TEXT[p.state]),
-    el(
-      "span",
-      { className: "hint" },
-      ` ${p.creator ?? "you"} · ${winner ? `won: ${winner} · ` : ""}pot ${stars(p.pot)} · ${p.bets.length} ${p.bets.length === 1 ? "bettor" : "bettors"} · ${when(p.ended ?? p.created)}`,
-    ),
-  );
-  const got = (user: string) => p.payouts.find((x) => x.user === user)?.got ?? 0;
-  const table = el(
-    "table",
-    { className: "game-bets" },
-    el("tr", {}, el("th", {}, "Friend"), el("th", {}, "Answer"), el("th", {}, "Bet"), el("th", {}, "Got back")),
-    ...p.bets.map((b) =>
-      el(
-        "tr",
-        {},
-        el("td", {}, b.user),
-        el("td", {}, p.answers[b.answer] ?? "?"),
-        el("td", {}, stars(b.amount)),
-        el("td", {}, p.state === "refunded" ? `${stars(got(b.user))} (undone)` : stars(got(b.user))),
-      ),
-    ),
-  );
-  const parts: HTMLElement[] = [summary, pools(p)];
-  if (p.bets.length) parts.push(table);
-  if (p.shortfalls.length) {
-    parts.push(
-      el(
-        "p",
-        { className: "error" },
-        `Couldn't take back all winnings (already spent): ${p.shortfalls.map((s) => `${s.user} ${stars(s.missing)}`).join(", ")}.`,
-      ),
-    );
-  }
-  if (p.state === "resolved") {
-    const refund = el(
-      "button",
-      { className: "danger", title: "Stakes back, winnings taken back: everybody ends as if they never bet" },
-      "Refund",
-    );
-    refund.addEventListener("click", () => {
-      if (
-        confirm(
-          `Undo "${p.question}"? Everybody gets their stake back and winners lose their winnings (never below 0). This can't be undone.`,
-        )
-      ) {
-        act(`/api/predictions/${p.id}/refund`);
-      }
-    });
-    parts.push(el("div", { className: "row" }, refund));
-  }
-  const row = el("details", { className: "game-history-row", open }, ...parts);
-  row.dataset.id = String(p.id);
-  return row;
-}
-
-/** The newest gifts (all of them are kept). */
-const GIFTS_SHOWN = 50;
-
-function showGifts(gifts: Gift[]) {
-  if (!gifts.length) {
-    giftsList.replaceChildren(el("p", { className: "hint" }, "No gifts yet."));
-    return;
-  }
-  giftsList.replaceChildren(
-    el(
-      "table",
-      { className: "game-users game-gifts" },
-      el("tr", {}, el("th", {}, "When"), el("th", {}, "From → to"), el("th", {}, "Points"), el("th", {}, "Message")),
-      ...gifts.slice(0, GIFTS_SHOWN).map((g) =>
-        el(
-          "tr",
-          {},
-          el("td", { className: "hint" }, when(g.at)),
-          el(
-            "td",
-            {},
-            g.dashboard ? el("span", { className: "hint" }, "Dashboard") : g.from,
-            ` → ${g.to}`,
-          ),
-          el("td", {}, g.dashboard ? `${g.taken ? "−" : "+"}${stars(g.amount)}` : stars(g.amount)),
-          el("td", {}, g.message ?? ""),
-        ),
-      ),
-    ),
-    ...(gifts.length > GIFTS_SHOWN
-      ? [el("p", { className: "hint" }, `${gifts.length - GIFTS_SHOWN} older gifts not shown.`)]
-      : []),
-  );
-}
-
-function showUsers(users: User[]) {
-  if (!users.length) {
-    usersList.replaceChildren(el("p", { className: "hint" }, "No accounts yet."));
-    return;
-  }
-  usersList.replaceChildren(
-    el(
-      "table",
-      { className: "game-users" },
-      el("tr", {}, el("th", {}, "Name"), el("th", {}, "Points"), el("th", {}, "May predict"), el("th", {}, "")),
-      ...users.map(userRow),
-    ),
-  );
-}
-
-function userRow(u: User): HTMLElement {
-  const name = encodeURIComponent(u.username);
-  const mayAsk = el("input", {
-    type: "checkbox",
-    checked: !u.blocked,
-    title: "Untick to stop this friend from starting predictions",
-  });
-  mayAsk.addEventListener("change", () =>
-    act(`/api/users/${name}/blocked`, { blocked: !mayAsk.checked }, usersStatus),
-  );
-  // The friend sets their password themselves; Phil only passes on the link.
-  const password = el(
-    "button",
-    { title: "A one-time link (7 days) with which this friend sets a new password. Also for a forgotten password." },
-    "Password link",
-  );
-  password.addEventListener("click", async () => {
-    try {
-      const { link, path } = await api<{ link: string | null; path: string }>("POST", `/api/users/${name}/password-link`);
-      const full = link ?? `https://<your site>${path}`;
-      await navigator.clipboard?.writeText(full).catch(() => undefined);
-      prompt(`Send this link to ${u.username} (copied). It works once, for 7 days; a new link replaces it:`, full);
-      usersStatus.textContent = "";
-    } catch (err) {
-      usersStatus.textContent = (err as Error).message;
-    }
-  });
-  // Give (or with a minus, take) points.
-  const amount = el("input", {
-    type: "number",
-    className: "give-points",
-    placeholder: "±★",
-    step: "100",
-    title: "Points to give this friend (a minus takes points away; never below 0)",
-  });
-  const give = el("button", { title: "Give these points" }, "Give");
-  const giveNow = () => {
-    const n = Math.trunc(Number(amount.value));
-    if (!n) return;
-    amount.value = "";
-    act(`/api/users/${name}/points`, { amount: n }, usersStatus);
-  };
-  give.addEventListener("click", giveNow);
-  amount.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") giveNow();
-  });
-  const remove = el("button", { className: "danger" }, "Delete");
-  remove.addEventListener("click", async () => {
-    if (!confirm(`Delete ${u.username}'s account and their ${stars(u.points)}? This can't be undone.`)) return;
-    try {
-      await api("DELETE", `/api/users/${name}`);
-      usersStatus.textContent = "";
-    } catch (err) {
-      usersStatus.textContent = (err as Error).message;
-    }
-    shownUsers = "";
-    loadGame(true);
-  });
-  return el(
-    "tr",
-    {},
-    el(
-      "td",
-      {},
-      el("span", { className: `dot${u.online ? " online" : ""}`, title: u.online ? "Watching now" : "Not here" }),
-      u.username,
-      u.opted_out ? el("small", { className: "hint" }, " (predictions hidden)") : "",
-    ),
-    el("td", {}, stars(u.points)),
-    el("td", {}, mayAsk),
-    el("td", {}, el("div", { className: "game-user-actions" }, amount, give, password, remove)),
   );
 }
