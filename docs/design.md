@@ -121,9 +121,9 @@ made-up data (with "Max" as `you`).
 ## Accounts, points and predictions
 
 After the viewer-password login a friend can create an account (name, password
-of at least 4 characters). Table `accounts` holds names, PBKDF2 hashes, points
-and the blocked and opted-out flags; `logins` the SHA-256 of each login cookie
-(`op_account`, 400 days, renewed on every visit); `predictions` every
+of at least 4 characters). Table `accounts` holds names, PBKDF2 hashes, points,
+the opted-out flag and `blocked` (may not start predictions); `logins` the
+SHA-256 of each login cookie (`op_account`, 400 days, renewed on every visit); `predictions` every
 prediction with all bets and payouts (a JSON document each); `gifts` every gift
 between friends (from, to, amount, optional message, time; amounts are
 unsigned, so a gift can't take points). Account logins share the viewer
@@ -157,7 +157,7 @@ once) gives each account `stake − payout`, never taking a balance below 0; wha
 couldn't be taken back is recorded with the prediction. Trust model: a friend
 who bought a prediction (1,000 points, which become their stake) locks,
 resolves or cancels it themselves; Phil can lock, resolve, cancel or refund any
-prediction and block friends from buying. Predictions need a running stream:
+prediction and stop friends from starting them. Predictions need a running stream:
 starting one and betting are refused without one, and when the last stream
 stops, every open prediction is locked (as if Phil had locked it); resolving,
 cancelling and refunding work any time. So the Worker never writes predictions.

@@ -370,24 +370,26 @@ copy and sends the changes once D1 is back.
 ### Optional: admin page on the web
 
 With [hosting](#optional-hosting-on-cloudflare-pc-can-be-off), your site also
-has an admin page at `/admin` that works with your PC on or off: see all
-accounts, block or delete them, make password links, give or take points, read
-the gifts and predictions, and change the viewer password. A running only-phil
-takes over changes within about 30 seconds. Streams and all other settings stay in
-the control panel.
+has an admin page at `/admin` that works with your PC on or off: see and delete
+accounts, choose who may start predictions, make password links, give or take
+points, read the gifts and predictions, and change the viewer password. A
+running only-phil takes over changes within about 30 seconds. Streams and all
+other settings stay in the control panel.
 
 Only you may open it, so it stays closed until you set up its login,
 Cloudflare Access (part of Cloudflare **Zero Trust**, free for up to 50 users).
-It sends a code to your email address:
+You log in with a passkey, which can live in your password manager:
 
 1. In [**Zero Trust**](https://one.dash.cloudflare.com/), pick a team name if
-   you're asked for one. Make sure **One-time PIN** is among the login methods
-   (identity providers).
+   you're asked for one. Under **Integrations → Identity providers**, add
+   **Passkeys**. (**One-time PIN**, a code by email at every login, works too.)
 2. Under **Access controls → Applications**, create a **self-hosted**
    application. Add your address twice, once with the path `admin` and once
    with `admin/*`.
 3. Add one policy: action **Allow**, include **Emails**, and only your own
-   address. Pick **One-time PIN** as the login method and create the application.
+   address. Don't include **Login Methods**: that would let in anyone with a
+   passkey. Turn off **Accept all available identity providers**, pick only
+   **Passkeys** and create the application.
 4. Open the application again and copy its **Application Audience (AUD) Tag**
    under **Additional settings**. Your team name is the first part of
    `<team>.cloudflareaccess.com` in the Zero Trust settings.
@@ -402,7 +404,9 @@ It sends a code to your email address:
    ```
 
 Then open `https://stream.example.com/admin` (your address). The first time,
-check in a private window that Cloudflare asks for a login. To close the page
+choose **Don't have a passkey? Set one up**: Cloudflare sends a code to your
+email address and then saves the passkey. Also check in a private window that
+`/admin` asks for a login and your normal page doesn't. To close the page
 again, delete the two values or the application.
 
 ### Optional: a page for when your PC is off
@@ -505,7 +509,7 @@ a stand-in that can't store anything).
 **Releasing:** set `version` in `Cargo.toml`, commit, then push a matching tag:
 
 ```sh
-git tag v2.0.1 && git push origin v2.0.1
+git tag v2.1.0 && git push origin v2.1.0
 ```
 
 GitHub Actions builds `only-phil.exe` and publishes it as a GitHub Release.
