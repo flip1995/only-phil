@@ -1395,6 +1395,41 @@ a.button:hover {
   width: 90px;
 }
 
+/* The online admin page on a phone: wide tables scroll, and each friend's
+   actions go below their name. */
+@media (max-width: 640px) {
+  .admin .wide {
+    overflow-x: auto;
+  }
+
+  .admin .game-users:not(.game-gifts) tr {
+    display: grid;
+    grid-template-columns: 1fr auto 6em;
+    border-bottom: 1px solid var(--border);
+    padding: 6px 0;
+  }
+
+  .admin .game-users:not(.game-gifts) :is(th, td) {
+    border-bottom: none;
+  }
+
+  .admin .game-users:not(.game-gifts) :is(th, td):nth-child(3) {
+    text-align: right;
+  }
+
+  .admin .game-users:not(.game-gifts) th:last-child {
+    display: none;
+  }
+
+  .admin .game-users:not(.game-gifts) td:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .admin .game-user-actions {
+    justify-content: flex-start;
+  }
+}
+
 .dot {
   display: inline-block;
   width: 8px;

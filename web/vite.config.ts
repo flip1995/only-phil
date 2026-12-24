@@ -8,6 +8,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         viewer: resolve(import.meta.dirname, "index.html"),
+        admin: resolve(import.meta.dirname, "admin.html"),
         control: resolve(import.meta.dirname, "control.html"),
         wrapped: resolve(import.meta.dirname, "wrapped.html"),
       },

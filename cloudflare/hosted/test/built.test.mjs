@@ -32,6 +32,10 @@ test("the uploaded script serves the real pages", { skip: !path && "ONLY_PHIL_WO
     const png = await mf.dispatchFetch("https://stream.example.com/preview.png");
     assert.deepEqual([...new Uint8Array(await png.arrayBuffer()).slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
     assert.equal((await mf.dispatchFetch("https://stream.example.com/control.html")).status, 404);
+    // The admin page is in the script, but not without its login.
+    assert.equal((await mf.dispatchFetch("https://stream.example.com/admin.html")).status, 404);
+    assert.equal((await mf.dispatchFetch("https://stream.example.com/admin")).status, 503, "not set up");
+    assert.match(readFileSync(path, "utf8"), /"\/admin\.html":\[/);
   } finally {
     await mf.dispose();
   }
