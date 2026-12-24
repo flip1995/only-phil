@@ -98,7 +98,8 @@ async fn static_file(State(state): State<AppState>, headers: HeaderMap, uri: Uri
         "" | "index.html" | "password" => index_page(&state, &headers),
         "wrapped" | "wrapped/" => assets::serve("wrapped.html"),
         // The control panel is only served on the control port.
-        "control.html" => StatusCode::NOT_FOUND.into_response(),
+        // The admin page only comes from the Worker, after its login.
+        "control.html" | "admin.html" => StatusCode::NOT_FOUND.into_response(),
         path => assets::serve(path),
     }
 }
@@ -478,6 +479,13 @@ async fn handle_socket(state: AppState, socket: WebSocket, prefer_relay: bool, v
                     account = now;
                 }
                 sent.update(&state, account.as_deref(), &out_tx);
+                // Left by the Worker while this page is open (points from
+                // the admin page).
+                if let Some(me) = account.as_deref() {
+                    for text in state.game.take_notices(me) {
+                        let _ = out_tx.send(ServerMsg::Notice { text });
+                    }
+                }
                 continue;
             }
             notice = notices.recv() => {

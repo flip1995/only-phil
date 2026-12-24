@@ -8,6 +8,11 @@
 //! (`site.worker_changes`) and then reads the data again. It also keeps the
 //! Worker's copy of Wrapped up to date (`wrapped_cache`).
 //!
+//! The Worker also has an admin page (`/admin`, behind Cloudflare Access)
+//! that works with the PC on or off; its changes arrive the same way. That
+//! includes the viewer password: D1's is the one that counts, and the PC's
+//! settings follow it ([`take_viewer_password`]).
+//!
 //! Setting up (and going back to local) copies all tables between the local
 //! SQLite file and D1 ([`crate::db::store::copy_all`]).
 
@@ -23,7 +28,7 @@ use serde::Deserialize;
 use crate::auth::Sessions;
 use crate::config::{HostingSettings, SettingsStore};
 use crate::db::store::{self, Snapshot, set_site};
-use crate::db::{Db, DbError, LOCAL_FILE, schema};
+use crate::db::{Db, DbError, LOCAL_FILE, Stmt, schema};
 use crate::game::Game;
 use crate::sql;
 
@@ -137,12 +142,7 @@ fn save_cache(data_dir: &Path, snapshot: &Snapshot) {
 /// Values the Worker reads from `site`, as the PC has them now.
 fn site_values(settings: &SettingsStore, hosted: bool) -> Vec<(&'static str, String)> {
     let s = settings.get();
-    let viewer_hash = s
-        .password_hash
-        .filter(|h| crate::auth::is_password_hash(h))
-        .unwrap_or_default();
     vec![
-        ("viewer_hash", viewer_hash),
         ("tz", crate::platform::utc_offset_minutes().to_string()),
         ("wrapped_collect", u8::from(s.wrapped_collect).to_string()),
         ("wrapped_button", u8::from(s.wrapped_button).to_string()),
@@ -154,7 +154,69 @@ fn site_values(settings: &SettingsStore, hosted: bool) -> Vec<(&'static str, Str
     .collect()
 }
 
-/// Keeps `site` in step with the settings (at start and after changes).
+/// The PC's viewer password for `site`, if it has one.
+fn viewer_hash(settings: &SettingsStore) -> Option<Stmt> {
+    let hash = settings.get().password_hash?;
+    crate::auth::is_password_hash(&hash).then(|| set_site("viewer_hash", hash))
+}
+
+/// Sets the viewer password (its hash) on the PC, in the settings and the
+/// database.
+pub fn set_viewer_password(settings: &SettingsStore, db: &Db, hash: String) -> anyhow::Result<()> {
+    let before = viewer_hash(settings);
+    // Pushed while the settings are locked, so `take_viewer_password` can't
+    // put the old one back in between.
+    let saved = settings.update(|s| {
+        db.push(vec![set_site("viewer_hash", &hash)]);
+        s.password_hash = Some(hash);
+    });
+    if saved.is_err() {
+        db.push(before.into_iter().collect());
+    }
+    saved
+}
+
+/// Takes over a viewer password changed on the admin page. `false`: this
+/// side wrote meanwhile (`unchanged`), or it couldn't be saved; try again.
+fn take_viewer_password(
+    settings: &SettingsStore,
+    sessions: &Sessions,
+    snapshot: &Snapshot,
+    unchanged: impl FnOnce() -> bool,
+) -> bool {
+    let Some(hash) = snapshot
+        .site
+        .get("viewer_hash")
+        .filter(|h| crate::auth::is_password_hash(h))
+    else {
+        return true;
+    };
+    if settings.get().password_hash.as_ref() == Some(hash) {
+        return true;
+    }
+    let taken = settings.update(|s| {
+        let ok = unchanged();
+        if ok {
+            s.password_hash = Some(hash.clone());
+        }
+        ok
+    });
+    match taken {
+        Ok(true) => {
+            tracing::info!("took over the viewer password from the hosted database");
+            sessions.password_changed_online();
+            true
+        }
+        Ok(false) => false,
+        Err(e) => {
+            tracing::warn!("couldn't save the new viewer password: {e:#}");
+            false
+        }
+    }
+}
+
+/// Keeps `site` in step with the settings (at start and after changes),
+/// except for the viewer password: only a change of it is written.
 pub fn publish_site(settings: Arc<SettingsStore>) {
     tokio::spawn(async move {
         let mut changed = settings.subscribe();
@@ -184,7 +246,16 @@ pub fn start(db: Arc<Db>, game: Arc<Game>, sessions: Arc<Sessions>, settings: Ar
         let mut wrapped_done: Option<Instant> = None;
         while !db.retired() {
             if db.flush().await.is_ok() {
-                if let Err(e) = poll(&db, &game, &sessions, &settings.data_dir(), &mut seen).await {
+                if let Err(e) = poll(
+                    &db,
+                    &game,
+                    &sessions,
+                    &settings,
+                    &settings.data_dir(),
+                    &mut seen,
+                )
+                .await
+                {
                     tracing::debug!("hosted sync: {e}");
                 }
                 let due = wrapped_done.is_none_or(|t| t.elapsed() >= WRAPPED_EVERY);
@@ -209,6 +280,7 @@ async fn poll(
     db: &Arc<Db>,
     game: &Game,
     sessions: &Sessions,
+    settings: &SettingsStore,
     data_dir: &Path,
     seen: &mut Option<String>,
 ) -> Result<(), DbError> {
@@ -229,11 +301,14 @@ async fn poll(
     let snapshot = store::load(db).await?;
     let fresh = || db.settled_since(before);
     let sessions_snapshot = snapshot.sessions.clone();
-    if game.reload(snapshot.clone(), fresh) && sessions.reload(sessions_snapshot, fresh) {
+    if game.reload(snapshot.clone(), fresh)
+        && sessions.reload(sessions_snapshot, fresh)
+        && take_viewer_password(settings, sessions, &snapshot, fresh)
+    {
         if waiting {
             tracing::info!("the hosted database is back: using its data");
         } else if seen.is_some() {
-            tracing::info!("took over changes made while the PC was off");
+            tracing::info!("took over changes made on the site");
             // Lines the Worker added (gifts): read the years again when needed.
             *db.wrapped_mirror().lock().unwrap() = Default::default();
         }
@@ -403,6 +478,8 @@ pub async fn setup(
         site_values(settings, false)
             .iter()
             .map(|(k, v)| set_site(k, v))
+            // Without one here, D1 keeps its own (and the PC takes it over).
+            .chain(viewer_hash(settings))
             .chain([set_site("active", 0)])
             .collect(),
     )
@@ -536,7 +613,9 @@ pub async fn to_local(
         .update(|s| s.hosting.enabled = false)
         .map_err(|e| format!("{e:#}"))?;
     let snapshot = store::load(&local).await.map_err(|e| e.to_string())?;
-    switch_to(local, snapshot, game, sessions);
+    switch_to(local, snapshot.clone(), game, sessions);
+    // In case it was changed on the admin page a moment ago.
+    take_viewer_password(settings, sessions, &snapshot, || true);
     d1.retire();
     let _ = std::fs::remove_file(cache_path(&settings.data_dir()));
     Ok(vec![
@@ -566,6 +645,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("only-phil-hosted-{}", crate::auth::random_token()));
         std::fs::create_dir_all(&dir).unwrap();
+        let settings = SettingsStore::load(&dir.join("settings.json")).unwrap();
         let config = D1Config {
             account_id: "acc".into(),
             database_id: "db".into(),
@@ -582,7 +662,9 @@ mod tests {
         let viewer = sessions.create();
         db.flush().await.unwrap();
         let mut seen = None;
-        poll(&db, &game, &sessions, &dir, &mut seen).await.unwrap();
+        poll(&db, &game, &sessions, &settings, &dir, &mut seen)
+            .await
+            .unwrap();
         assert_eq!(seen.as_deref(), Some(""));
 
         // While the PC was unreachable, the Worker moved points and left a notice.
@@ -599,10 +681,14 @@ mod tests {
         // Meanwhile the PC gave Max 50 more (not sent yet): the PC must not
         // take the Worker's changes over its own unsent ones.
         game.give_points("Max", 50).unwrap();
-        poll(&db, &game, &sessions, &dir, &mut seen).await.unwrap();
+        poll(&db, &game, &sessions, &settings, &dir, &mut seen)
+            .await
+            .unwrap();
         assert_eq!(seen.as_deref(), Some(""), "waits for its own write first");
         db.flush().await.unwrap();
-        poll(&db, &game, &sessions, &dir, &mut seen).await.unwrap();
+        poll(&db, &game, &sessions, &settings, &dir, &mut seen)
+            .await
+            .unwrap();
         assert_eq!(seen.as_deref(), Some("1"));
         let points = |name: &str| game.view(name).unwrap().points;
         assert_eq!((points("Max"), points("Anna")), (450, 100));
@@ -642,6 +728,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("only-phil-cache-{}", crate::auth::random_token()));
         std::fs::create_dir_all(&dir).unwrap();
+        let settings = SettingsStore::load(&dir.join("settings.json")).unwrap();
         let config = D1Config {
             account_id: "acc".into(),
             database_id: "db".into(),
@@ -684,13 +771,19 @@ mod tests {
         assert_eq!(game.password_link("Max"), Err(WAITING_FOR_DB.into()));
         assert_eq!(game.give_points("Max", 5), Ok(5), "deltas still work");
         let mut seen = None;
-        assert!(poll(&db, &game, &sessions, &dir, &mut seen).await.is_err());
+        assert!(
+            poll(&db, &game, &sessions, &settings, &dir, &mut seen)
+                .await
+                .is_err()
+        );
         assert!(game.waiting_for_database());
 
         // D1 answers again: its data takes over and creating works.
         fake.down.store(false, Ordering::SeqCst);
         db.flush().await.unwrap();
-        poll(&db, &game, &sessions, &dir, &mut seen).await.unwrap();
+        poll(&db, &game, &sessions, &settings, &dir, &mut seen)
+            .await
+            .unwrap();
         assert!(!game.waiting_for_database());
         assert!(game.view("Anna").is_some());
         assert_eq!(game.view("Max").unwrap().points, 5);
@@ -698,6 +791,167 @@ mod tests {
         assert!(game.create_account("Bob", "pass1").is_ok());
         assert!(game.password_link("Max").is_ok());
         assert_eq!(read_cache(&dir).unwrap().accounts.accounts.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Changes from the Worker's admin page while the PC runs (or was off).
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn the_pc_takes_over_admin_page_changes() {
+        use crate::auth::{hash_password, token_hash, verify_password};
+        use crate::db::d1::{D1Config, fake};
+        use crate::game::Actor;
+        let (base, fake) = fake::start().await;
+        let dir =
+            std::env::temp_dir().join(format!("only-phil-admin-{}", crate::auth::random_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = SettingsStore::load(&dir.join("settings.json")).unwrap();
+        let config = D1Config {
+            account_id: "acc".into(),
+            database_id: "db".into(),
+            api_token: "t".into(),
+            api_base: base,
+        };
+        let worker = |stmts: Vec<Stmt>, changes: u32| {
+            let mut conn = fake.conn.lock().unwrap();
+            crate::db::local::run(&mut conn, &stmts).unwrap();
+            let bump = [set_site("worker_changes", changes)];
+            crate::db::local::run(&mut conn, &bump).unwrap();
+        };
+        let password_is = |password: &str| {
+            let hash = settings.get().password_hash.unwrap();
+            verify_password(password, &hash)
+        };
+        let db = Db::open_d1(config, pending_path(&dir));
+        schema::migrate(&db).await.unwrap();
+        db.query(vec![
+            set_site("access_team", "team"),
+            set_site("access_aud", "aud"),
+        ])
+        .await
+        .unwrap();
+        let sessions = Arc::new(Sessions::open(db.clone(), Default::default()));
+        set_viewer_password(&settings, &db, hash_password("first")).unwrap();
+        let game = Game::open(db.clone(), store::load(&db).await.unwrap(), None);
+        game.set_streaming(true);
+        for name in ["Max", "Anna", "Bob"] {
+            game.create_account(name, "pass1").unwrap();
+            game.give_points(name, 500).unwrap();
+        }
+        let answers = ["a".to_owned(), "b".to_owned()];
+        game.create(&Actor::Phil, "Q?", &answers, None).unwrap();
+        game.bet("Max", 1, 0, 100).unwrap();
+        game.bet("Anna", 1, 1, 100).unwrap();
+        let page = sessions.create();
+        game.link_viewer(&page, Some("Anna".into()));
+        let mut seen = None;
+        db.flush().await.unwrap();
+        poll(&db, &game, &sessions, &settings, &dir, &mut seen)
+            .await
+            .unwrap();
+        assert!(password_is("first"));
+        assert!(sessions.validate(&page));
+
+        // Anna is deleted, Bob blocked, Max gets points.
+        worker(
+            vec![
+                sql!("DELETE FROM accounts WHERE name_key = 'anna'"),
+                sql!("DELETE FROM logins WHERE name_key = 'anna'"),
+                sql!("UPDATE accounts SET blocked = 1 WHERE name_key = 'bob'"),
+                sql!("UPDATE accounts SET points = points + 50 WHERE name_key = 'max'"),
+                sql!(
+                    "INSERT INTO notices (name_key, text, at) VALUES ('max', 'Phil gave you 50 ★.', 1)"
+                ),
+            ],
+            1,
+        );
+        let mut changed = game.subscribe();
+        changed.mark_unchanged();
+        poll(&db, &game, &sessions, &settings, &dir, &mut seen)
+            .await
+            .unwrap();
+        assert!(changed.has_changed().unwrap(), "open pages update");
+        assert_eq!(
+            game.viewer_account(&page),
+            None,
+            "Anna's page is logged out"
+        );
+        assert!(game.view("Bob").unwrap().blocked);
+        assert_eq!(game.take_notices("Max"), ["Phil gave you 50 ★."]);
+        // A new Anna isn't tied to the old one's open page; the old bet
+        // stays in the pot, which still pays out.
+        game.create_account("Anna", "other").unwrap();
+        assert_eq!(game.viewer_account(&page), None);
+        assert_eq!(game.view("Anna").unwrap().points, 0);
+        game.resolve(&Actor::Phil, 1, 0).unwrap();
+        assert_eq!(game.view("Max").unwrap().points, 650);
+
+        // The viewer password changes on the admin page. A friend logs in
+        // here with the old one before the PC knows; another one logged in
+        // at the Worker with the new one.
+        db.flush().await.unwrap();
+        worker(
+            vec![
+                set_site("viewer_hash", hash_password("second")),
+                sql!("DELETE FROM viewer_sessions"),
+                sql!(
+                    "INSERT INTO viewer_sessions (token_hash, last_used) VALUES (?1, CAST(?2 AS INTEGER))",
+                    token_hash("from-worker"),
+                    crate::net::date::unix_now()
+                ),
+            ],
+            2,
+        );
+        let late = sessions.create();
+        let logged_out = sessions.logged_out();
+        // Not while the PC has something to send itself.
+        poll(&db, &game, &sessions, &settings, &dir, &mut seen)
+            .await
+            .unwrap();
+        assert!(password_is("first"));
+        db.flush().await.unwrap();
+        poll(&db, &game, &sessions, &settings, &dir, &mut seen)
+            .await
+            .unwrap();
+        assert!(password_is("second"));
+        assert!(logged_out.has_changed().unwrap(), "open pages are closed");
+        assert!(!sessions.validate(&page) && !sessions.validate(&late));
+        assert!(sessions.validate("from-worker"));
+
+        // Nothing the PC writes puts the old password back, or touches who
+        // may open the admin page.
+        let sent = site_values(&settings, true);
+        db.push(sent.iter().map(|(k, v)| set_site(k, v)).collect());
+        db.flush().await.unwrap();
+        let snapshot = store::load(&db).await.unwrap();
+        assert_eq!(
+            snapshot.site.get("viewer_hash").cloned(),
+            settings.get().password_hash
+        );
+        assert_eq!(snapshot.site["access_team"], "team");
+        assert_eq!(snapshot.site["access_aud"], "aud");
+        assert_eq!(snapshot.sessions.len(), 1, "only the Worker's login");
+
+        // Changed on the PC: D1 gets it, and the next poll keeps it.
+        set_viewer_password(&settings, &db, hash_password("third")).unwrap();
+        sessions.clear();
+        db.flush().await.unwrap();
+        let mut seen = None;
+        poll(&db, &game, &sessions, &settings, &dir, &mut seen)
+            .await
+            .unwrap();
+        assert!(password_is("third"));
+
+        // Changed while the PC was off: a fresh start takes it over.
+        worker(vec![set_site("viewer_hash", hash_password("fourth"))], 3);
+        let snapshot = store::load(&db).await.unwrap();
+        let sessions = Arc::new(Sessions::open(db.clone(), snapshot.sessions.clone()));
+        let game = Game::open(db.clone(), snapshot, None);
+        let mut seen = None;
+        poll(&db, &game, &sessions, &settings, &dir, &mut seen)
+            .await
+            .unwrap();
+        assert!(password_is("fourth"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

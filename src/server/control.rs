@@ -443,19 +443,14 @@ struct SetPassword {
 
 async fn set_password(State(state): State<AppState>, Json(req): Json<SetPassword>) -> Response {
     if req.password.chars().count() < auth::MIN_PASSWORD_CHARS {
-        return error(
-            StatusCode::BAD_REQUEST,
-            &format!(
-                "The password needs at least {} characters.",
-                auth::MIN_PASSWORD_CHARS
-            ),
-        );
+        return error(StatusCode::BAD_REQUEST, &auth::short_viewer_password());
     }
     let hash = match tokio::task::spawn_blocking(move || auth::hash_password(&req.password)).await {
         Ok(hash) => hash,
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
-    if let Err(e) = state.settings.update(|s| s.password_hash = Some(hash)) {
+    let db = state.game.db();
+    if let Err(e) = crate::hosted::set_viewer_password(&state.settings, &db, hash) {
         return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e:#}"));
     }
     // Everybody has to log in with the new password.

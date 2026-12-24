@@ -5,7 +5,8 @@
 -- Small settings both sides read: schema_version, viewer_hash (the viewer
 -- password), next_prediction_id, tz (the PC's UTC offset in minutes),
 -- wrapped_collect, wrapped_button, active ('1': this database is in use),
--- worker_changes (bumped by the Worker whenever it writes).
+-- worker_changes (bumped by the Worker whenever it writes), access_team and
+-- access_aud (who may open the Worker's admin page; D1 only, set by hand).
 CREATE TABLE IF NOT EXISTS site (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL

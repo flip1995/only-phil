@@ -3,7 +3,9 @@
   "messages": {
     "wrong_login": "Wrong name or password.",
     "link_invalid": "This link doesn't work (any more). Ask Phil for a new one.",
-    "short_password": "Use at least 4 characters for the password."
+    "short_password": "Use at least 4 characters for the password.",
+    "short_viewer_password": "The password needs at least 4 characters.",
+    "no_account": "No such account."
   },
   "usernames": [
     { "in": "  Max  ", "ok": "Max" },
@@ -41,6 +43,17 @@
       "password": "pässwörd 🙂",
       "hash": "$pbkdf2-sha256$i=1000$c2FsdHNhbHRzYWx0c2FsdA$XtxWprqhn6UNmaqSqzqYlhbzRyPEI/NoqpLNL21FKYE"
     }
+  ],
+  "given_points": [
+    { "_about": "Phil gives (or takes) points; the friend had `balance`. `moved` and `taken` are what the gift list shows." },
+    { "balance": 100, "amount": 50, "after": 150, "moved": 50, "taken": false, "notice": "Phil gave you 50 ★." },
+    { "balance": 100, "amount": -30, "after": 70, "moved": 30, "taken": true, "notice": "Phil took 30 ★." },
+    { "balance": 100, "amount": -500, "after": 0, "moved": 100, "taken": true, "notice": "Phil took 100 ★." },
+    { "balance": 0, "amount": -5, "after": 0, "moved": 0, "taken": false, "notice": "Phil gave you 0 ★." },
+    { "balance": 0, "amount": 1000000, "after": 1000000, "moved": 1000000, "taken": false, "notice": "Phil gave you 1000000 ★." },
+    { "balance": 100, "amount": 0, "error": "Enter a number from -1000000 to 1000000, not 0." },
+    { "balance": 100, "amount": 1000001, "error": "Enter a number from -1000000 to 1000000, not 0." },
+    { "balance": 100, "amount": -1000001, "error": "Enter a number from -1000000 to 1000000, not 0." }
   ],
   "gifts": [
     { "_about": "Max (balance) gifts to the friend named `to`; Anna and Max exist." },

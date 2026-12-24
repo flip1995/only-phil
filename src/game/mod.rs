@@ -303,7 +303,24 @@ impl Game {
         let before = (state.accounts.clone(), state.gifts.gifts.len());
         Self::take(&mut state, snapshot);
         let changed = before != (state.accounts.clone(), state.gifts.gifts.len());
+        // Accounts deleted on the admin page (perhaps with a new one under
+        // the same name since): open pages are logged out, as in `delete`.
+        let gone: HashSet<String> = before
+            .0
+            .accounts
+            .iter()
+            .filter(|old| {
+                let now = state.accounts.find(&old.username);
+                now.is_none_or(|a| a.created != old.created)
+            })
+            .map(|old| fold(&old.username))
+            .collect();
+        state.progress.retain(|name, _| !gone.contains(&fold(name)));
         drop(state);
+        if !gone.is_empty() {
+            let mut viewers = self.viewers.lock().unwrap();
+            viewers.retain(|_, name| !gone.contains(&fold(name)));
+        }
         if changed {
             self.changed.send_modify(|v| *v += 1);
         }
@@ -1313,7 +1330,8 @@ impl Game {
             ),
             sql!(
                 "INSERT INTO password_links (token_hash, name_key, expires) \
-                 VALUES (?1, ?2, CAST(?3 AS INTEGER))",
+                 SELECT ?1, ?2, CAST(?3 AS INTEGER) \
+                 WHERE EXISTS (SELECT 1 FROM accounts WHERE name_key = ?2)",
                 token_hash(&token),
                 name_key,
                 now() + LINK_VALID_SECS
@@ -1633,6 +1651,31 @@ mod tests {
                 Some(e) => assert_eq!(result.unwrap_err(), e),
                 None => assert!(result.is_ok()),
             }
+        }
+        assert_eq!(
+            accounts.give_points("Nobody", 1),
+            Err("No such account.".into())
+        );
+        assert_eq!(m["no_account"], "No such account.");
+        for case in v["given_points"].as_array().unwrap().iter().skip(1) {
+            let (game, _db) = game().await;
+            game.create_account("Max", "pass1").unwrap();
+            give(&game, "Max", case["balance"].as_u64().unwrap());
+            let mut notices = game.notices();
+            let result = game.give_points("max", case["amount"].as_i64().unwrap());
+            if let Some(e) = case["error"].as_str() {
+                assert_eq!(result.unwrap_err(), e);
+                continue;
+            }
+            assert_eq!(result, Ok(case["after"].as_u64().unwrap()));
+            let gift = &game.gifts()[0];
+            assert_eq!(gift.amount, case["moved"].as_u64().unwrap());
+            assert_eq!(gift.taken, case["taken"].as_bool().unwrap());
+            assert!(gift.dashboard && gift.from.is_empty() && gift.to == "Max");
+            assert_eq!(
+                notices.try_recv().unwrap().text,
+                case["notice"].as_str().unwrap()
+            );
         }
         for case in v["gifts"].as_array().unwrap().iter().skip(1) {
             let (game, _db) = game().await;

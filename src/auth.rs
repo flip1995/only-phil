@@ -5,7 +5,7 @@
 //! Cloudflare Worker checks the same hashes with Web Crypto while the PC is
 //! off. Cookie tokens are random; only their SHA-256 is stored.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -93,6 +93,11 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 /// The shortest password the pages accept for new passwords.
 pub const MIN_PASSWORD_CHARS: usize = 4;
 
+/// Refusing a new viewer password (the Worker's admin page says the same).
+pub fn short_viewer_password() -> String {
+    format!("The password needs at least {MIN_PASSWORD_CHARS} characters.")
+}
+
 /// What is stored for a cookie token: its SHA-256, in hex.
 pub fn token_hash(token: &str) -> String {
     Sha256::digest(token.as_bytes())
@@ -112,6 +117,8 @@ struct SessionState {
     tokens: HashMap<String, u64>,
     /// What the database has (see [`crate::db::store`]).
     shadow: HashMap<String, u64>,
+    /// Logins made here since the start or the last password change.
+    own: HashSet<String>,
 }
 
 /// Viewer logins, kept in the database so friends stay logged in across
@@ -183,6 +190,7 @@ impl Sessions {
         let cutoff = now.saturating_sub(SESSION_IDLE_TIMEOUT.as_secs());
         state.tokens.retain(|_, last| *last >= cutoff);
         state.tokens.insert(token_hash(&token), now);
+        state.own.insert(token_hash(&token));
         self.save(&mut state);
         token
     }
@@ -216,10 +224,24 @@ impl Sessions {
         let mut state = self.state.lock().unwrap();
         state.tokens.clear();
         state.shadow.clear();
+        state.own.clear();
         // All of them, also logins the PC hasn't read yet (made by the Worker).
         if let Some(db) = self.db.read().unwrap().clone() {
             db.push(vec![crate::sql!("DELETE FROM viewer_sessions")]);
         }
+        drop(state);
+        self.generation.send_modify(|g| *g += 1);
+    }
+
+    /// The viewer password was changed on the admin page, which ended every
+    /// login there was. Logins made here since then used the old password:
+    /// they end too. Logins the Worker made with the new one stay.
+    pub fn password_changed_online(&self) {
+        let mut state = self.state.lock().unwrap();
+        for token in std::mem::take(&mut state.own) {
+            state.tokens.remove(&token);
+        }
+        self.save(&mut state);
         drop(state);
         self.generation.send_modify(|g| *g += 1);
     }
@@ -354,6 +376,10 @@ mod tests {
             let (rounds, salt, _) = parse(hash).unwrap();
             assert_eq!(hash_with(password, &salt, rounds), hash, "same encoding");
         }
+        assert_eq!(
+            vectors["messages"]["short_viewer_password"],
+            short_viewer_password()
+        );
     }
 
     #[test]

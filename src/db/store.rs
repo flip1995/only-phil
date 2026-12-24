@@ -151,15 +151,25 @@ pub fn diff_accounts(old: &Accounts, new: &Accounts) -> Vec<Stmt> {
                         key
                     ));
                 }
-                if (&o.username, &o.hash, o.blocked_from_creating, o.opted_out)
-                    != (&a.username, &a.hash, a.blocked_from_creating, a.opted_out)
-                {
+                // Column by column: the admin page may have changed another
+                // one since this side last read the row.
+                if o.hash != a.hash {
                     out.push(sql!(
-                        "UPDATE accounts SET username = ?1, hash = ?2, blocked = CAST(?3 AS INTEGER), \
-                         opted_out = CAST(?4 AS INTEGER) WHERE name_key = ?5",
-                        a.username,
+                        "UPDATE accounts SET hash = ?1 WHERE name_key = ?2",
                         a.hash,
+                        key
+                    ));
+                }
+                if o.blocked_from_creating != a.blocked_from_creating {
+                    out.push(sql!(
+                        "UPDATE accounts SET blocked = CAST(?1 AS INTEGER) WHERE name_key = ?2",
                         flag(a.blocked_from_creating),
+                        key
+                    ));
+                }
+                if o.opted_out != a.opted_out {
+                    out.push(sql!(
+                        "UPDATE accounts SET opted_out = CAST(?1 AS INTEGER) WHERE name_key = ?2",
                         flag(a.opted_out),
                         key
                     ));
@@ -179,8 +189,12 @@ pub fn diff_accounts(old: &Accounts, new: &Accounts) -> Vec<Stmt> {
     let after: HashMap<&str, &Login> = new.logins.iter().map(|l| (l.token.as_str(), l)).collect();
     for l in &new.logins {
         match before.get(l.token.as_str()) {
+            // Only while the account exists: the admin page may have deleted
+            // it, and a new account with that name must not get this login.
             None => out.push(sql!(
-                "INSERT INTO logins (token_hash, name_key, last_used) VALUES (?1, ?2, CAST(?3 AS INTEGER)) \
+                "INSERT INTO logins (token_hash, name_key, last_used) \
+                 SELECT ?1, ?2, CAST(?3 AS INTEGER) \
+                 WHERE EXISTS (SELECT 1 FROM accounts WHERE name_key = ?2) \
                  ON CONFLICT (token_hash) DO UPDATE SET last_used = MAX(last_used, excluded.last_used)",
                 l.token,
                 fold(&l.username),
@@ -309,8 +323,15 @@ const TABLES: &[(&str, &[&str])] = &[
     ("wrapped_cache", &["year", "who", "data", "updated"]),
 ];
 
-/// Site keys that belong to one database and are never copied.
-const OWN_KEYS: &[&str] = &["schema_version", "worker_changes", "active"];
+/// Site keys that belong to one database and are never copied (`access_*`:
+/// who may open the Worker's admin page).
+const OWN_KEYS: &[&str] = &[
+    "schema_version",
+    "worker_changes",
+    "active",
+    "access_team",
+    "access_aud",
+];
 
 /// Rows read per request.
 const PAGE: usize = 2000;
@@ -492,6 +513,37 @@ mod tests {
         assert_eq!(load(&db).await.unwrap().accounts.accounts[0].points, 600);
     }
 
+    /// The admin page (Worker) and the PC change the same account at about
+    /// the same time.
+    #[tokio::test]
+    async fn changes_to_other_columns_and_deletions_survive() {
+        let db = db().await;
+        let one = Accounts {
+            accounts: vec![account("Max", 100), account("Anna", 100)],
+            logins: vec![],
+        };
+        db.push(diff_accounts(&Accounts::default(), &one));
+        db.push(vec![
+            sql!("UPDATE accounts SET blocked = 1 WHERE name_key = 'max'"),
+            sql!("DELETE FROM accounts WHERE name_key = 'anna'"),
+        ]);
+        // The PC doesn't know yet: Max hides predictions, Anna logs in and
+        // gets points for watching.
+        let mut two = one.clone();
+        two.accounts[0].opted_out = true;
+        two.accounts[1].points = 200;
+        two.logins.push(Login {
+            token: "t".into(),
+            username: "Anna".into(),
+            last_used: 10,
+        });
+        db.push(diff_accounts(&one, &two));
+        let snap = load(&db).await.unwrap().accounts;
+        assert_eq!(snap.accounts.len(), 1, "Anna stays deleted");
+        assert!(snap.accounts[0].blocked_from_creating && snap.accounts[0].opted_out);
+        assert!(snap.logins.is_empty(), "no login for the next \"Anna\"");
+    }
+
     #[tokio::test]
     async fn sessions_predictions_and_gifts() {
         let db = db().await;
@@ -547,6 +599,7 @@ mod tests {
         };
         a.push(diff_accounts(&Accounts::default(), &accounts));
         a.push(vec![set_site("tz", 60), set_site("active", 1)]);
+        b.push(vec![set_site("access_team", "team"), set_site("old", 1)]);
         let lines: Vec<Stmt> = (0..3000)
             .map(|i| {
                 sql!(
@@ -566,6 +619,12 @@ mod tests {
         assert_eq!(snap.accounts.accounts, accounts.accounts);
         assert_eq!(snap.site.get("tz").map(String::as_str), Some("60"));
         assert_eq!(snap.site.get("active"), None, "each database keeps its own");
+        assert_eq!(
+            snap.site.get("access_team").map(String::as_str),
+            Some("team"),
+            "the admin page's login survives setting up again"
+        );
+        assert_eq!(snap.site.get("old"), None);
         let last = b
             .rows(sql!(
                 "SELECT id, line FROM wrapped_lines ORDER BY id DESC LIMIT 1"
