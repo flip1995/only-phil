@@ -70,6 +70,7 @@ Viewers control their own layout. The streamer controls what is streamed.
 | `web/src/login.ts`, `web/src/wrapped.ts` | Shared login form (viewer password, optional account); the Wrapped slideshow |
 | `web/src/stats.ts` | The viewer's Stats panel (D key): connection and frame numbers from `getStats()`, JSON export |
 | `web/src/game.ts`, `web/src/dashboard-game.ts` | Account menu, prediction cards and toasts; the control panel's Predictions and Users |
+| `web/src/admin.ts`, `web/src/game-lists.ts` | The online admin page; the lists of accounts, gifts and predictions it shares with the control panel |
 
 ## Signaling
 
@@ -193,18 +194,46 @@ It keeps the Wrapped lines it read in memory (D1 bills rows read) and, every
 10 minutes while lines come in, stores the summaries in `wrapped_cache`: per
 year for everybody (`who = ''`), each account's own numbers (`who` = the
 account), and the sample (`#sample`). `site` also carries the viewer password's
-hash, the PC's UTC offset and the Wrapped switches. If D1 can't be reached at
+hash, the PC's UTC offset and the Wrapped switches. The PC keeps the last three
+in step with its settings; the password hash it only writes when it is changed
+on the PC, because the admin page can change it too. If D1 can't be reached at
 start, the PC uses its copy from the last run (`hosted-cache.json`).
 
 Back to local copies every table from D1 into the local file, sets
-`site.active = 0` in D1 and switches over without a restart.
+`site.active = 0` in D1 and switches over without a restart. `access_team` and
+`access_aud` (below) belong to D1 and are never copied or cleared.
+
+**Admin page.** The Worker answers `/admin` and `/admin/api/*` itself, with the
+PC on or off; none of it reaches the PC, and neither the Worker nor the viewer
+port serves `admin.html` anywhere else (its scripts are public files without
+secrets). The login is Cloudflare Access. The Worker doesn't rely on Access
+being in front: on every request it checks `Cf-Access-Jwt-Assertion` itself
+(RS256 only, signature against the team's published keys, issuer, audience,
+`type`, `exp`, `nbf`). Team and audience are `site.access_team` and
+`site.access_aud`, set in the D1 console; without them, without Access's keys,
+or with hosting off, the page stays closed. The keys are cached for an hour
+and asked for again when a token names an unknown one, at most every 30
+seconds. Changes must be JSON with the site's own `Origin`, as Access's cookie
+also comes along with requests from other websites.
+
+It does what the control panel does for accounts, points, password links and
+the viewer password, and only reads gifts and predictions. Each change is one
+D1 transaction with a `worker_changes` bump. Points leave a notice, so the
+friend sees it now or on the next visit. A running PC takes changes over at its
+next poll: pages of deleted accounts are logged out (their bets stay in the
+pots), and a new viewer password goes into the PC's settings, closes every open
+page and ends logins made on the PC with the old one meanwhile. Until then
+(up to 30 seconds) the PC still works with what it knew: a friend can bet
+points that were just taken away. The PC writes only the columns it changed
+and adds logins and password links only for accounts that still exist, so it
+never undoes a change from the admin page.
 
 ## Control panel safety
 
 The control panel has no password. It listens only on `127.0.0.1`, rejects a
 `Host` header other than `localhost`, `127.0.0.1` or `[::1]` on its port (DNS
 rebinding), and rejects state-changing requests that aren't JSON or come from
-another `Origin`. The viewer port never serves `control.html`. Requests
+another `Origin`. The viewer port never serves `control.html` or `admin.html`. Requests
 through the Tunnel arrive from localhost, so the control panel has its own
 port.
 

@@ -367,6 +367,44 @@ on the free plan. Try again a moment later.
 If your PC can't reach D1 (no internet), only-phil keeps working with its last
 copy and sends the changes once D1 is back.
 
+### Optional: admin page on the web
+
+With [hosting](#optional-hosting-on-cloudflare-pc-can-be-off), your site also
+has an admin page at `/admin` that works with your PC on or off: see all
+accounts, block or delete them, make password links, give or take points, read
+the gifts and predictions, and change the viewer password. A running only-phil
+takes over changes within about 30 seconds. Streams and all other settings stay in
+the control panel.
+
+Only you may open it, so it stays closed until you set up its login,
+Cloudflare Access (part of Cloudflare **Zero Trust**, free for up to 50 users).
+It sends a code to your email address:
+
+1. In [**Zero Trust**](https://one.dash.cloudflare.com/), pick a team name if
+   you're asked for one. Make sure **One-time PIN** is among the login methods
+   (identity providers).
+2. Under **Access controls → Applications**, create a **self-hosted**
+   application. Add your address twice, once with the path `admin` and once
+   with `admin/*`.
+3. Add one policy: action **Allow**, include **Emails**, and only your own
+   address. Pick **One-time PIN** as the login method and create the application.
+4. Open the application again and copy its **Application Audience (AUD) Tag**
+   under **Additional settings**. Your team name is the first part of
+   `<team>.cloudflareaccess.com` in the Zero Trust settings.
+5. In Cloudflare, open the D1 database `only-phil`, then **Console**, and run
+   this with your two values:
+
+   ```sql
+   INSERT INTO site (key, value) VALUES
+     ('access_team', 'your-team'),
+     ('access_aud', 'your-aud-tag')
+   ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+   ```
+
+Then open `https://stream.example.com/admin` (your address). The first time,
+check in a private window that Cloudflare asks for a login. To close the page
+again, delete the two values or the application.
+
 ### Optional: a page for when your PC is off
 
 Not needed with [hosting](#optional-hosting-on-cloudflare-pc-can-be-off),
@@ -411,6 +449,7 @@ right now", and the page reloads by itself every 30 seconds.
 | "Install Google Chrome to use browser streams" | Install Google Chrome ([step 3](#3-install-google-chrome)) and try again. |
 | only-phil shows "couldn't start" | The message names the problem and the settings file. A damaged settings file is renamed to `settings.toml.broken`, and only-phil starts with default settings. |
 | "Too many attempts, try again in …" on the login page | Someone entered a wrong password 5 times. Wait the time shown, then use the right password. |
+| `/admin` says "Not logged in with Cloudflare Access" | Access doesn't cover the page, or the team name or AUD tag in D1 is another one. Check steps 2, 4 and 5 of the [admin page](#optional-admin-page-on-the-web). |
 | **Hosting** says it can't reach D1 | Check your internet. only-phil keeps the changes and sends them once D1 answers. If it says the token lacks permissions, create a new token with the four permissions above and set up hosting again. |
 
 ### Self-test
