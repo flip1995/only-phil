@@ -136,7 +136,7 @@ export class CalendarSection {
       el(
         "p",
         { className: "hint" },
-        "What you stream this week and next week, up to 7 days ahead. Friends see it after logging in. Click an entry to change it.",
+        "What you stream this week and next week. Friends see it after logging in. Click an entry to change it.",
       ),
       this.week.element,
       this.status,

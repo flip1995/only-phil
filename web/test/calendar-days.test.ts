@@ -82,10 +82,10 @@ test("repeats keep their local time and end", () => {
   assert.deepEqual(shown({ entries: [daily] }, "2027-03-24T12:00:00Z").map((s) => s.slice(0, 10)), ["2027-03-23", "2027-03-24", "2027-03-25"]);
 });
 
-test("up to 7 days ahead; past ones stay until their week ends", () => {
+test("the whole of both weeks, past days too", () => {
   const entries = [entry({ day: "2027-03-15", repeat: "daily" })];
   const days = shown({ entries }, "2027-03-24T12:00:00Z").map((s) => s.slice(0, 10));
-  assert.deepEqual([days[0], days.at(-1)], ["2027-03-22", "2027-03-31"]);
+  assert.deepEqual([days[0], days.at(-1)], ["2027-03-22", "2027-04-04"]);
 });
 
 test("another time zone can mean another day", () => {

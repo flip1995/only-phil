@@ -42,8 +42,6 @@ export type Item<G extends Game = Game> = {
   games?: G[];
 };
 
-/** Entries show up to this many days ahead. */
-export const DAYS_AHEAD = 7;
 const DAY_MS = 24 * 3600 * 1000;
 
 export const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -119,10 +117,9 @@ export function twoWeeks(now: number, zone = localZone()): string[] {
  * Stream-free days keep their games and entries; they only look different. */
 export function itemsByDay<G extends Game>(data: CalendarData<G>, now: number, zone = localZone()): Map<string, Item<G>[]> {
   const days = twoWeeks(now, zone);
-  const last = addDays(dayAt(now, zone), DAYS_AHEAD);
   const items = new Map<string, Item<G>[]>(days.map((d) => [d, []]));
   const add = (day: string, item: Item<G>) => {
-    if (day <= last) items.get(day)?.push(item);
+    items.get(day)?.push(item);
   };
   const conferences = new Map<string, Item<G> & { games: G[]; day: string }>();
   for (const game of data.games) {

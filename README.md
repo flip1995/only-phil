@@ -66,7 +66,7 @@ looks back at Phil's year: hours streamed, top streams, peak night, who watched
 the most. Logged in to your account, you also see your own year and points.
 
 **Calendar.** While nothing streams, the page shows what Phil plans to stream
-this week and next week, up to 7 days ahead, in your time zone. During a stream,
+this week and next week, in your time zone. During a stream,
 **Calendar** at the top opens it beside the streams.
 
 **While Phil's PC is off** (only if Phil set up [hosting](#optional-hosting-on-cloudflare-pc-can-be-off)),
@@ -337,7 +337,7 @@ Under **Calendar** in the control panel (and on the
   hide it or change its title or time; updates keep your changes.
 
 You can add up to 12 leagues. TheSportsDB's free access allows only a few
-requests a minute, so **Update now** may pause for a minute or two between leagues;
+requests a minute, so **Update now** may pause for a minute or two, even within a league;
 **Retry now** tries right away. Leagues without match days there (mostly those
 with games every day) show at most 3 games per day.
 

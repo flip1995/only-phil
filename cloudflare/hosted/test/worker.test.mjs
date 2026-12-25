@@ -723,6 +723,9 @@ test("admin: a new viewer password logs everybody out", async () => {
 const DAY = 24 * 3600;
 const dayAt = (unix) => new Date(unix * 1000).toISOString().slice(0, 10);
 
+/** Days from today to the end of next week (UTC). */
+const daysLeft = () => 14 - ((new Date().getUTCDay() + 6) % 7);
+
 /** An event as TheSportsDB sends it. */
 function event(id, start, more = {}) {
   const time = new Date(start * 1000).toISOString();
@@ -751,7 +754,10 @@ function sportsDbWith(events) {
     if (url.pathname.endsWith("/lookupleague.php")) {
       return Response.json({ leagues: [{ idLeague: q.get("id"), strLeague: " Some\nLeague ", strSport: "Chess" }] });
     }
-    if (url.pathname.endsWith("/eventsnextleague.php")) return answer(events.slice(0, 1));
+    if (url.pathname.endsWith("/eventsnextleague.php")) {
+      const coming = events.filter((e) => e.strTimestamp && Date.parse(`${e.strTimestamp.slice(0, 19)}Z`) > Date.now());
+      return answer(coming.sort((a, b) => a.strTimestamp.localeCompare(b.strTimestamp)).slice(0, 1));
+    }
     if (url.pathname.endsWith("/eventspastleague.php")) return answer(events.slice(-1));
     if (url.pathname.endsWith("/eventsday.php")) return answer(events.filter((e) => e.dateEvent === q.get("d")).slice(0, 3));
     if (url.pathname.endsWith("/eventsround.php")) {
@@ -841,7 +847,7 @@ test("calendar: a league's games", async () => {
     const r = await cal("/leagues/77/sync", {});
     assert.equal(r.status, 200, r.text);
     assert.equal(await changes(db), before + 1);
-    assert.ok(pc.asked.length <= 7 + 6, `${pc.asked.length} requests`);
+    assert.ok(pc.asked.length <= 1 + daysLeft() + 6, `${pc.asked.length} requests`);
     assert.ok(pc.asked.every((p) => p.startsWith("/api/v1/json/123/")));
     assert.ok(!pc.asked.some((p) => p.includes("..") || p.includes("x=2")));
     assert.deepEqual(pc.seen, [], "nothing reaches the PC");
@@ -984,6 +990,24 @@ test("calendar: leagues, entries and free days", async () => {
   }
 });
 
+test("calendar: looks to the end of next week, but not at empty days", async () => {
+  const { mf, pc, cal } = await calendarSetup();
+  try {
+    const t = seconds();
+    const last = t - (t % DAY) + (daysLeft() - 1) * DAY;
+    pc.sports = sportsDbWith([event(1, last + 20 * 3600), event(2, last + 21 * 3600), event(3, last + 3 * DAY)]);
+    assert.deepEqual((await cal("/leagues/77/sync", {})).json, { games: 2 });
+    assert.deepEqual((await cal("")).json.games.map((g) => g.id), ["1", "2"]);
+    assert.equal(pc.asked.length, 4, "next game, today, its day, its round");
+    pc.asked.length = 0;
+    pc.sports = sportsDbWith([event(3, last + 3 * DAY)]);
+    assert.deepEqual((await cal("/leagues/77/sync", {})).json, { games: 0 });
+    assert.equal(pc.asked.length, 2, "next game and today");
+  } finally {
+    await mf.dispose();
+  }
+});
+
 test("calendar: all teams of a league, also without games this week", async () => {
   const { mf, pc, cal } = await calendarSetup();
   try {
@@ -1062,7 +1086,7 @@ test("calendar: the nightly update takes one league per run", async () => {
     const run = async (minute) => {
       pc.asked.length = 0;
       await worker.scheduled({ scheduledTime: new Date(night + minute * 60000), cron: "*/3 3 * * *" });
-      return [...new Set(pc.asked.map((p) => p.match(/l=(\d+)/)[1]))];
+      return [...new Set(pc.asked.map((p) => p.match(/(?:l|id)=(\d+)/)[1]))];
     };
     assert.deepEqual([await run(0), await run(3), await run(6)], [["77"], ["78"], ["79"]]);
     assert.deepEqual(await run(1), [], "all done; 78 was tried just now");
@@ -1103,11 +1127,12 @@ test("calendar: asks at once, and goes on after the limit where it stopped", asy
     assert.deepEqual([r.status, r.json.retry_after, pc.asked.length], [429, 60, 6]);
     left = 100;
     assert.deepEqual((await cal("/leagues/77/sync", {})).json, { games: 1 });
-    assert.equal(pc.asked.length, 6 + 3, "only what was missing");
+    const all = 1 + daysLeft() + 1; // next game, days, round
+    assert.equal(pc.asked.length, all + 1, "only what was missing");
     await cal("/leagues/77/sync", {});
-    assert.equal(pc.asked.length, 9 + 8, "a new update asks for everything");
+    assert.equal(pc.asked.length, 2 * all + 1, "a new update asks for everything");
 
-    // At night nobody asks again: the run waits by itself, once.
+    // At night nobody asks again: the run waits by itself.
     await db.prepare("UPDATE calendar_leagues SET tried = 0, synced = 0").run();
     left = 5;
     pc.sports = (url) => (left-- === 0 ? new Response("", { status: 429 }) : answers(url));

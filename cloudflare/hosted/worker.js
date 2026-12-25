@@ -827,16 +827,14 @@ const KEY_SETTING = "sportsdb_key";
 /** Pause between requests. */
 const PACE_MS = 500;
 /** How long answers count for the next try. */
-const KEPT_MS = 5 * 60 * 1000;
+const KEPT_MS = 10 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_RESPONSE = 1000000;
 /** After "too many requests", wait this long if the answer doesn't say (seconds). */
 const BUSY_SECS = 60;
-/** A second of the nightly update's own waiting, once per run (tests shorten it). */
+/** A second of the nightly update's own waiting, at most twice per run (tests shorten it). */
 const NIGHT_SECOND_MS = 1000;
 const DAY_SECS = 24 * 3600;
-/** Today and the 6 days after it. */
-const SYNC_DAYS = 7;
 const MAX_LEAGUE_TEAMS = 200;
 const MAX_ROUNDS = 6;
 const MAX_LEAGUE_GAMES = 300;
@@ -952,7 +950,7 @@ async function friendsCalendar(db) {
           `SELECT id, league, title, start, day, status, ${CONFERENCE} FROM calendar_shown
            WHERE hidden = 0 AND start >= ?1 AND start < ?2 ORDER BY start, title`,
         )
-        .bind(t - 9 * DAY_SECS, t + 9 * DAY_SECS),
+        .bind(t - 9 * DAY_SECS, t + 16 * DAY_SECS),
       db.prepare(FREE_DAYS).bind(dayOf(t - 9 * DAY_SECS)),
     ]);
     return { entries: entries.results, games: games.results, free_days: free.results.map((r) => r.day) };
@@ -972,7 +970,7 @@ async function philsCalendar(db, site) {
         `SELECT id, league_id, league, title, start, day, status, hidden, found_title, found_start, found_day,
          ${CONFERENCE} FROM calendar_shown WHERE start >= ?1 AND start < ?2 ORDER BY start, title`,
       )
-      .bind(t - 9 * DAY_SECS, t + 9 * DAY_SECS),
+      .bind(t - 9 * DAY_SECS, t + 16 * DAY_SECS),
     db.prepare(FREE_DAYS).bind(dayOf(t - 9 * DAY_SECS)),
     db.prepare(
       `SELECT id, name, sport, teams, synced, error, (SELECT json_group_array(team) FROM (
@@ -1347,25 +1345,33 @@ function gamesOf(events) {
 }
 
 /**
- * A league's games in the next days. The free API lists only 3
- * games per day but whole rounds, so: ask for each day, then for every round
+ * A league's games from today to the end of next week. The free API lists only
+ * 3 games per day but whole rounds, so: ask for each day, then for every round
  * seen there.
  */
 async function findGames(ask, id, today) {
   const found = new Map();
   const rounds = new Set();
-  for (let i = 0; i < SYNC_DAYS; i++) {
-    for (const e of eventsOf(await ask(`eventsday.php?d=${dayOf(today + i * DAY_SECS)}&l=${id}`), id)) {
+  const add = (events) => {
+    for (const e of events) {
       found.set(String(e.idEvent), e);
       const round = roundQuery(e);
       if (round) rounds.add(round);
     }
+  };
+  // The Monday after next week.
+  const end = today + (14 - ((new Date(today * 1000).getUTCDay() + 6) % 7)) * DAY_SECS;
+  // Nothing happens between today (whose games may have begun) and the next game.
+  const [next] = gamesOf(eventsOf(await ask(`eventsnextleague.php?id=${id}`), id));
+  const from = next && next.start >= today ? next.start - (next.start % DAY_SECS) : today;
+  for (let day = today; day < end; day += DAY_SECS) {
+    if (day === today || day >= from) add(eventsOf(await ask(`eventsday.php?d=${dayOf(day)}&l=${id}`), id));
   }
   for (const round of [...rounds].slice(0, MAX_ROUNDS)) {
     for (const e of eventsOf(await ask(`eventsround.php?id=${id}&${round}`), id)) found.set(String(e.idEvent), e);
   }
   return gamesOf([...found.values()])
-    .filter((g) => g.start >= today && g.start < today + (SYNC_DAYS + 2) * DAY_SECS)
+    .filter((g) => g.start >= today && g.start < end + DAY_SECS)
     .slice(0, MAX_LEAGUE_GAMES);
 }
 
@@ -1445,7 +1451,7 @@ async function nightly(time, env) {
       )
       .bind(night, Math.floor(time / 1000) - 5 * 60)
       .first();
-    if (next) await syncLeague(db, site, next.id, 1);
+    if (next) await syncLeague(db, site, next.id, 2);
   } catch (e) {
     if (!tablesMissing(e)) throw e;
   }

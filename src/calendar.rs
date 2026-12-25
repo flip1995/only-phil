@@ -218,9 +218,9 @@ const STARTS: std::ops::Range<u64> = 946_684_800..4_102_444_800;
 // ---------- Reading ----------
 
 /// Games from here on (Unix seconds) to there can be in this week or the
-/// next 7 days, in any time zone.
+/// next, in any time zone.
 fn window(now: u64) -> (u64, u64) {
-    (now.saturating_sub(9 * DAY), now + 9 * DAY)
+    (now.saturating_sub(9 * DAY), now + 16 * DAY)
 }
 
 fn day_before(now: u64, days: u64) -> String {

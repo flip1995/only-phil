@@ -246,7 +246,7 @@ only select from it. The control panel (`/api/calendar…`) and the admin page
 hidden games.
 
 The browser works out the days, in the visitor's time zone: Monday to Sunday,
-entries up to 7 days ahead, past ones until their week ends. Own entries are
+this week and the next, past days included. Own entries are
 stored as local day and time plus IANA time zone, so a weekly entry keeps its
 time when clocks change. Stream-free days are plain dates; they only mark
 the day, its games and entries still show.
@@ -258,8 +258,9 @@ friends' calendar for a minute, or until it or the Worker changed something.
 **Games** come from TheSportsDB's v1 API. There is no code for a certain league
 or sport. Only the Worker asks: nightly it works without the PC, and friends'
 browsers never contact another site. The free key returns at most 3 games per
-day but whole rounds, so an update asks `eventsday.php` for 7 days, collects the
-seasons and rounds seen there (at most 6), asks `eventsround.php` for each and
+day but whole rounds, so an update asks `eventsday.php` for each day until the
+end of next week (without the empty ones between today and the league's next
+game, from `eventsnextleague.php`), collects the seasons and rounds seen there (at most 6), asks `eventsround.php` for each and
 keeps the games from today on. Games that moved away or disappeared are deleted,
 earlier ones stay. Round `0` means "no rounds"; it has only the season's first
 games, so such leagues get 3 games per day. A time of 00:00 UTC can be real or
@@ -276,10 +277,11 @@ in addition keep their own entries (`teams` is then `["", "Team"]`: "" is part
 of every name, so it matches every game).
 
 **Limits.** The free key was cut off after about 10 requests in a minute; an
-update usually needs 8 or 9 and at most 13. The Worker doesn't wait beforehand:
-when TheSportsDB refuses, it keeps the answers it has for 5 minutes, the page
-counts down (TheSportsDB asks for up to two minutes) and the next try goes on from there. The nightly run waits
-by itself, once. Cloudflare's free plan allows 50 requests and 10 ms of CPU
+update needs 2 without games in these weeks, otherwise up to about 17 and at
+most 21. The Worker doesn't wait beforehand: when TheSportsDB refuses (for two
+minutes), it keeps the answers it has for 10 minutes, the page counts down and
+the next try goes on from there. The nightly run waits by itself, at most twice.
+Cloudflare's free plan allows 50 requests and 10 ms of CPU
 time per run. So each nightly run (every 3 minutes for an hour) updates one
 league: the one waiting longest, then failed ones again. 20 runs for at most 12
 leagues leave room for that.
