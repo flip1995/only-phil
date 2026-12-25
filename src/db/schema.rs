@@ -5,7 +5,10 @@ use super::{Db, DbError, Stmt};
 use crate::sql;
 
 /// Migration `n` is `MIGRATIONS[n - 1]`.
-pub const MIGRATIONS: &[&str] = &[include_str!("schema/001_init.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("schema/001_init.sql"),
+    include_str!("schema/002_calendar.sql"),
+];
 
 /// The version the newest migration sets.
 pub fn latest() -> u32 {

@@ -11,6 +11,7 @@ pub const BUILD: &str = match option_env!("GITHUB_SHA") {
 };
 
 mod auth;
+mod calendar;
 mod config;
 mod db;
 mod game;

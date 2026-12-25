@@ -36,6 +36,10 @@ use crate::sql;
 pub const WORKER_NAME: &str = "only-phil";
 pub const DATABASE_NAME: &str = "only-phil";
 
+/// When the Worker updates the calendar (UTC): one league per run, so 20
+/// chances a night for [`crate::calendar::MAX_LEAGUES`] leagues.
+const CALENDAR_CRON: &str = "*/3 3 * * *";
+
 /// How often the PC looks for the Worker's changes.
 const POLL: Duration = Duration::from_secs(30);
 /// How often the Worker's Wrapped copy is refreshed while lines come in.
@@ -311,6 +315,7 @@ async fn poll(
             tracing::info!("took over changes made on the site");
             // Lines the Worker added (gifts): read the years again when needed.
             *db.wrapped_mirror().lock().unwrap() = Default::default();
+            crate::calendar::changed(db);
         }
         *seen = now;
         save_cache(data_dir, &snapshot);
@@ -551,6 +556,14 @@ async fn deploy(
         .await
         .map_err(|e| format!("Routes: {e}"))?;
     log.extend(notes);
+    // The site works without it, so it doesn't fail the setup.
+    match api.schedule_worker(WORKER_NAME, CALENDAR_CRON).await {
+        Ok(()) => log.push("Nightly calendar update set.".into()),
+        Err(e) => {
+            tracing::warn!("couldn't set the nightly calendar update: {e}");
+            log.push(format!("The nightly calendar update couldn't be set: {e}"));
+        }
+    }
     Ok(())
 }
 

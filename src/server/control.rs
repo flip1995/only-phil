@@ -61,6 +61,7 @@ pub fn router(state: AppState, port: u16) -> Router {
         .route("/api/hosting/setup", post(setup_hosting))
         .route("/api/hosting/local", post(hosting_to_local))
         .route("/api/hosting/deploy", post(redeploy_hosting))
+        .merge(super::calendar::routes())
         .fallback(static_file)
         .layer(middleware::from_fn(move |req: Request, next: Next| {
             guard(port, req, next)

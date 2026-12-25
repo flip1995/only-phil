@@ -5,11 +5,15 @@
 // `DB`. It runs on the site's address (route `host/*`; `host/api/ws*` goes
 // straight to the PC). While the PC answers, every request passes through
 // unchanged. While it doesn't, the Worker answers from D1: logging in,
-// accounts, gifts, notices, predictions (read-only) and Wrapped. No streams.
+// accounts, gifts, notices, predictions (read-only), the calendar and Wrapped.
+// No streams.
 //
 // `/admin` is always answered here, with the PC on or off: Phil's page for
 // accounts, points and the viewer password. Its login is Cloudflare Access;
 // the Worker checks Access's signature itself on every request.
+//
+// The Worker also gets the calendar's games from TheSportsDB, with the PC on
+// or off (see "Calendar" below).
 //
 // The account rules here match the Rust ones (src/game, src/auth);
 // test-vectors.json is checked by the tests of both.
@@ -55,9 +59,10 @@ const MESSAGES = {
 const PASS_THROUGH_FAILED = [502, 503, 504, 530];
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const { pathname } = new URL(request.url);
-    if (pathname === "/admin" || pathname.startsWith("/admin/")) return admin(request, env);
+    if (pathname === "/admin" || pathname.startsWith("/admin/")) return admin(request, env, ctx);
+    if (pathname === "/api/calendar/run") return runForPc(request, env, ctx);
     // Keep the body for answering here if the PC can't.
     const spare = request.method === "GET" || request.method === "HEAD" ? request : request.clone();
     try {
@@ -68,6 +73,9 @@ export default {
       // Unreachable: answer here.
     }
     return handle(spare, env);
+  },
+  async scheduled(controller, env) {
+    await nightly(controller.scheduledTime, env);
   },
 };
 
@@ -160,6 +168,7 @@ async function api(request, url, db, site) {
   }
 
   if (!viewer) return new Response(null, { status: 401 });
+  if (method === "GET" && path === "/api/calendar") return json(await friendsCalendar(db));
   if (method === "GET" && path === "/api/account") return json({ account: account && view(account) });
   if (method === "POST" && path === "/api/account/create") return createAccount(db, ip, body);
   if (method === "POST" && path === "/api/account/login") return accountLogin(db, ip, body);
@@ -510,7 +519,7 @@ async function wrapped(db, site, url, account) {
 
 // ---------- Admin page ----------
 
-async function admin(request, env) {
+async function admin(request, env, ctx) {
   const url = new URL(request.url);
   const isPage = url.pathname === "/admin" || url.pathname === "/admin/";
   const refuse = (status, text) => (isPage ? adminNote(status, text) : json({ error: text }, status));
@@ -546,7 +555,7 @@ async function admin(request, env) {
     if (!/^application\/json\b/i.test(request.headers.get("content-type") ?? "")) return refuse(415, "Expected a JSON request.");
   }
   try {
-    return await adminApi(request, url, db, site, who);
+    return await adminApi(request, url, db, site, who, ctx);
   } catch (e) {
     console.error(e);
     return refuse(500, `Something went wrong: ${e.message ?? e}`);
@@ -656,11 +665,13 @@ async function accessIdentity(token, { issuer, aud }) {
   return { email: typeof claims.email === "string" ? claims.email : null };
 }
 
-async function adminApi(request, url, db, site, who) {
+async function adminApi(request, url, db, site, who, ctx) {
   const { method } = request;
   if (method === "GET" && url.pathname === "/admin/api/data") return json(await adminData(db, site, who));
   const body = method === "POST" ? ((await request.json().catch(() => null)) ?? {}) : {};
   if (method === "POST" && url.pathname === "/admin/api/viewer-password") return setViewerPassword(db, body);
+  const calendar = /^\/admin\/api\/calendar(\/.*)?$/.exec(url.pathname);
+  if (calendar) return calendarApi(method, calendar[1] ?? "", body, db, site, ctx);
   const match = /^\/admin\/api\/users\/([^/]+)(?:\/(blocked|points|password-link))?$/.exec(url.pathname);
   if (match) {
     let key;
@@ -800,6 +811,602 @@ async function setViewerPassword(db, body) {
     bump(db),
   ]);
   return json({ ok: true });
+}
+
+// ---------- Calendar ----------
+//
+// Games come from TheSportsDB (free v1 API). Only this Worker asks it: at
+// night (`scheduled`), and when Phil clicks "Update now" on the admin page or
+// in the control panel. The PC changes everything else by itself, with the
+// same rules (src/calendar.rs).
+
+const SPORTSDB = "https://www.thesportsdb.com/api/v1/json";
+const FREE_KEY = "123";
+/** `site` key of Phil's own TheSportsDB key; never sent to a browser. */
+const KEY_SETTING = "sportsdb_key";
+/** Pause between requests. */
+const PACE_MS = 500;
+/** The free key gets about 10 requests a minute, then none for a while. */
+const FREE_REQUESTS = 9;
+const FREE_WINDOW_MS = 62000;
+const FETCH_TIMEOUT_MS = 10000;
+const MAX_RESPONSE = 1000000;
+/** After "too many requests", wait this long if the answer doesn't say (seconds). */
+const BUSY_SECS = 70;
+const DAY_SECS = 24 * 3600;
+/** Today and the 6 days after it. */
+const SYNC_DAYS = 7;
+const MAX_ROUNDS = 6;
+const MAX_LEAGUE_GAMES = 300;
+const MAX_LEAGUES = 12;
+const MAX_TEAMS = 40;
+const MAX_ENTRIES = 200;
+const MAX_FREE_DAYS = 1000;
+const MAX_DAYS_AT_ONCE = 400;
+const MAX_TITLE = 80;
+const MAX_NOTE = 200;
+const MAX_TEAM = 60;
+const KEPT_DAYS = 30;
+
+const CALENDAR = {
+  title: "Enter a title.",
+  start: "Enter a date and a time.",
+  zone: "Unknown time zone.",
+  repeat: "Repeat daily, weekly or not at all.",
+  until: "The repeat ends before it starts.",
+  days: "Pick valid days.",
+  teams: `Pick up to ${MAX_TEAMS} teams.`,
+  league: "Paste a league's address from thesportsdb.com, or its number.",
+  time: "Enter a valid time.",
+  noGame: "No such game.",
+  noEntry: "No such entry.",
+  noLeague: "No such league.",
+  entriesFull: "The calendar is full. Delete old entries first.",
+  leaguesFull: `That's the most leagues that fit into one night's update (${MAX_LEAGUES}).`,
+  key: "That doesn't look like an API key.",
+  noTables: "The calendar isn't ready yet: start the new only-phil on the PC once.",
+};
+
+/** Control characters removed, single spaces, at most `max` characters. */
+function cleanText(raw, max) {
+  const text = String(raw ?? "")
+    .replace(/\p{White_Space}/gu, " ")
+    .replace(/\p{Cc}/gu, "")
+    .split(" ")
+    .filter(Boolean)
+    .join(" ");
+  return [...text].slice(0, max).join("").trimEnd();
+}
+
+/** `YYYY-MM-DD`, a day that exists, from 2000 to 2099. */
+function isDay(s) {
+  if (typeof s !== "string" || !/^20\d\d-\d\d-\d\d$/.test(s)) return false;
+  const date = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === s;
+}
+
+const isTime = (s) => typeof s === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+const isZone = (s) => typeof s === "string" && /^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$/.test(s);
+const isId = (s) => typeof s === "string" && /^\d{1,10}$/.test(s);
+
+/** A league's number, from itself or a link to the league or a season; null: neither. */
+function leagueId(raw) {
+  const s = String(raw ?? "").trim();
+  if (isId(s)) return s;
+  return /^(?:https?:\/\/)?(?:www\.)?thesportsdb\.com\/(?:league|season)\/(\d{1,10})(?:[-/?#].*)?$/s.exec(s)?.[1] ?? null;
+}
+
+/** Team names, cleaned, without doubles; null: not a list, or too many. */
+function cleanTeams(raw) {
+  if (!Array.isArray(raw) || !raw.every((t) => typeof t === "string")) return null;
+  const teams = new Map();
+  for (const team of raw.map((t) => cleanText(t, MAX_TEAM))) {
+    const key = team.toLowerCase();
+    if (team && !teams.has(key)) teams.set(key, team);
+  }
+  return teams.size <= MAX_TEAMS ? [...teams.values()] : null;
+}
+
+/** One of Phil's own entries, cleaned, or `{ error }`. */
+function cleanEntry(raw) {
+  const title = cleanText(raw.title, MAX_TITLE);
+  const note = cleanText(raw.note, MAX_NOTE);
+  const { day, time, zone, repeat = "" } = raw;
+  if (!title) return { error: CALENDAR.title };
+  if (!isDay(day) || !isTime(time)) return { error: CALENDAR.start };
+  if (!isZone(zone)) return { error: CALENDAR.zone };
+  if (!["", "daily", "weekly"].includes(repeat)) return { error: CALENDAR.repeat };
+  const until = repeat ? (raw.until ?? "") : "";
+  if (until !== "" && (!isDay(until) || until < day)) return { error: CALENDAR.until };
+  return { values: [title, note, day, time, zone, repeat, until] };
+}
+
+const dayOf = (unix) => new Date(unix * 1000).toISOString().slice(0, 10);
+
+const ENTRIES = "SELECT id, title, note, day, time, zone, repeat, until FROM calendar_entries ORDER BY day, time, id";
+const FREE_DAYS = "SELECT day FROM calendar_free_days WHERE day >= ?1 ORDER BY day";
+
+/** Before the new only-phil ran once, D1 has no calendar tables. */
+const tablesMissing = (e) => /no such table/i.test(String(e?.message ?? e));
+
+/** What friends see (as `for_friends` in src/calendar.rs). */
+async function friendsCalendar(db) {
+  const t = now();
+  try {
+    const [entries, games, free] = await db.batch([
+      db.prepare(ENTRIES),
+      db
+        .prepare(
+          `SELECT id, league, title, start, day, status FROM calendar_shown
+           WHERE hidden = 0 AND start >= ?1 AND start < ?2 ORDER BY start, title`,
+        )
+        .bind(t - 9 * DAY_SECS, t + 9 * DAY_SECS),
+      db.prepare(FREE_DAYS).bind(dayOf(t - 9 * DAY_SECS)),
+    ]);
+    return { entries: entries.results, games: games.results, free_days: free.results.map((r) => r.day) };
+  } catch (e) {
+    if (!tablesMissing(e)) throw e;
+    return { entries: [], games: [], free_days: [] };
+  }
+}
+
+/** Everything, for the admin page (as `for_phil` in src/calendar.rs). */
+async function philsCalendar(db, site) {
+  const t = now();
+  const [entries, games, free, leagues] = await db.batch([
+    db.prepare(ENTRIES),
+    db
+      .prepare(
+        `SELECT id, league_id, league, title, start, day, status, hidden, found_title, found_start, found_day
+         FROM calendar_shown WHERE start >= ?1 AND start < ?2 ORDER BY start, title`,
+      )
+      .bind(t - 9 * DAY_SECS, t + 9 * DAY_SECS),
+    db.prepare(FREE_DAYS).bind(dayOf(t - 9 * DAY_SECS)),
+    db.prepare(
+      `SELECT id, name, sport, teams, synced, error, (SELECT json_group_array(team) FROM (
+         SELECT home AS team FROM calendar_games g WHERE g.league_id = l.id AND home <> ''
+         UNION SELECT away FROM calendar_games g WHERE g.league_id = l.id AND away <> '' ORDER BY 1
+       )) AS known_teams FROM calendar_leagues l ORDER BY added, id`,
+    ),
+  ]);
+  return {
+    hosted: true,
+    own_key: !!site[KEY_SETTING],
+    entries: entries.results,
+    games: games.results,
+    free_days: free.results.map((r) => r.day),
+    leagues: leagues.results.map((l) => ({ ...l, teams: JSON.parse(l.teams), known_teams: JSON.parse(l.known_teams) })),
+  };
+}
+
+/** `/admin/api/calendar…`: the same requests as the control panel's `/api/calendar…`. */
+async function calendarApi(method, path, body, db, site, ctx) {
+  try {
+    return (await calendarAction(method, path, body, db, site, ctx)) ?? json({ error: "Not found." }, 404);
+  } catch (e) {
+    if (tablesMissing(e)) return json({ error: CALENDAR.noTables }, 503);
+    throw e;
+  }
+}
+
+async function calendarAction(method, path, body, db, site, ctx) {
+  const post = method === "POST";
+  const refuse = (error) => json({ error }, 400);
+  /** Runs the statements; without a row from the one at `row`, `missing` is the answer. */
+  const write = async (statements, missing, row = 0) => {
+    const results = await db.batch([...statements, bump(db)]);
+    return missing && !results[row].results.length ? refuse(missing) : json({ ok: true });
+  };
+  if (method === "GET" && path === "") return json(await philsCalendar(db, site));
+
+  if (post && path === "/entries") {
+    const { values, error } = cleanEntry(body);
+    if (error) return refuse(error);
+    return write(
+      [
+        db
+          .prepare("DELETE FROM calendar_entries WHERE (repeat = '' AND day < ?1) OR (until <> '' AND until < ?1)")
+          .bind(dayOf(now() - KEPT_DAYS * DAY_SECS)),
+        db
+          .prepare(
+            `INSERT INTO calendar_entries (id, title, note, day, time, zone, repeat, until)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE (SELECT COUNT(*) FROM calendar_entries) < ?9 RETURNING id`,
+          )
+          .bind(randomToken().slice(0, 16), ...values, MAX_ENTRIES),
+      ],
+      CALENDAR.entriesFull,
+      1,
+    );
+  }
+  if (post && path === "/free-days") {
+    const { days, free } = body;
+    if (!Array.isArray(days) || !days.length || days.length > MAX_DAYS_AT_ONCE || !days.every(isDay)) return refuse(CALENDAR.days);
+    if (typeof free !== "boolean") return refuse("Expected free: true or false.");
+    const list = JSON.stringify(days);
+    if (!free) return write([db.prepare("DELETE FROM calendar_free_days WHERE day IN (SELECT value FROM json_each(?1))").bind(list)]);
+    return write([
+      db.prepare("DELETE FROM calendar_free_days WHERE day < ?1").bind(dayOf(now() - KEPT_DAYS * DAY_SECS)),
+      db
+        .prepare(
+          `INSERT INTO calendar_free_days (day) SELECT value FROM json_each(?1)
+           WHERE (SELECT COUNT(*) FROM calendar_free_days) < ?2 ON CONFLICT (day) DO NOTHING`,
+        )
+        .bind(list, MAX_FREE_DAYS),
+    ]);
+  }
+  if (post && path === "/key") {
+    const key = String(body.key ?? "").trim();
+    if (!key) return write([db.prepare("DELETE FROM site WHERE key = ?1").bind(KEY_SETTING)]);
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) return refuse(CALENDAR.key);
+    return write([
+      db
+        .prepare("INSERT INTO site (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+        .bind(KEY_SETTING, key),
+    ]);
+  }
+  if (post && path === "/leagues/look-up") {
+    const id = leagueId(body.link);
+    return id ? askSportsDb(() => lookUpLeague(sportsDb(site), id)) : refuse(CALENDAR.league);
+  }
+  if (post && path === "/leagues") {
+    const id = leagueId(body.link);
+    if (!id) return refuse(CALENDAR.league);
+    const teams = cleanTeams(body.teams ?? []);
+    if (!teams) return refuse(CALENDAR.teams);
+    const found = await askSportsDb(() => leagueName(sportsDb(site), id));
+    if (!found.ok) return found;
+    const { name, sport } = await found.json();
+    const added = await write(
+      [
+        db
+          .prepare(
+            `INSERT INTO calendar_leagues (id, name, sport, teams, added) SELECT ?1, ?2, ?3, ?4, ?5
+             WHERE (SELECT COUNT(*) FROM calendar_leagues WHERE id <> ?1) < ?6
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, sport = excluded.sport, teams = excluded.teams RETURNING id`,
+          )
+          .bind(id, name, sport, JSON.stringify(teams), now(), MAX_LEAGUES),
+      ],
+      CALENDAR.leaguesFull,
+    );
+    return added.ok ? json({ id }) : added;
+  }
+
+  const [, kind, id, action] = /^\/(entries|games|leagues)\/([0-9a-f]{1,16})(\/sync)?$/.exec(path) ?? [];
+  if (!kind || (action && kind !== "leagues")) return null;
+  const remove = method === "DELETE" && !action;
+  if (kind === "entries" && remove) {
+    return write([db.prepare("DELETE FROM calendar_entries WHERE id = ?1 RETURNING id").bind(id)], CALENDAR.noEntry);
+  }
+  if (kind === "entries" && post) {
+    const { values, error } = cleanEntry(body);
+    if (error) return refuse(error);
+    const update = `UPDATE calendar_entries SET title = ?2, note = ?3, day = ?4, time = ?5, zone = ?6, repeat = ?7, until = ?8
+      WHERE id = ?1 RETURNING id`;
+    return write([db.prepare(update).bind(id, ...values)], CALENDAR.noEntry);
+  }
+  if (kind === "games" && (remove || post)) {
+    const { hidden = false, start = 0 } = body;
+    const title = cleanText(body.title, MAX_TITLE);
+    if (typeof hidden !== "boolean") return refuse("Expected hidden: true or false.");
+    // 2000-01-01 to 2099-12-31, like the days.
+    if (start !== 0 && !(Number.isSafeInteger(start) && start >= 946684800 && start < 4102444800)) return refuse(CALENDAR.time);
+    if (remove || (!hidden && !title && !start)) {
+      return write([db.prepare("DELETE FROM calendar_edits WHERE game_id = ?1").bind(id)]);
+    }
+    const change = `INSERT INTO calendar_edits (game_id, hidden, title, start, at)
+      SELECT id, ?2, ?3, ?4, ?5 FROM calendar_games WHERE id = ?1
+      ON CONFLICT (game_id) DO UPDATE SET hidden = excluded.hidden, title = excluded.title, start = excluded.start,
+      at = excluded.at RETURNING game_id`;
+    return write([db.prepare(change).bind(id, hidden ? 1 : 0, title, start, now())], CALENDAR.noGame);
+  }
+  if (kind === "leagues" && remove) {
+    return write(
+      [
+        db.prepare("DELETE FROM calendar_leagues WHERE id = ?1 RETURNING id").bind(id),
+        db.prepare("DELETE FROM calendar_games WHERE league_id = ?1").bind(id),
+      ],
+      CALENDAR.noLeague,
+    );
+  }
+  if (kind === "leagues" && post && action) return syncNow(db, site, id, ctx);
+  if (kind === "leagues" && post) {
+    const teams = cleanTeams(body.teams);
+    if (!teams) return refuse(CALENDAR.teams);
+    const update = "UPDATE calendar_leagues SET teams = ?2 WHERE id = ?1 RETURNING id";
+    return write([db.prepare(update).bind(id, JSON.stringify(teams))], CALENDAR.noLeague);
+  }
+  return null;
+}
+
+/**
+ * The PC's requests (`/api/calendar/run`): the control panel can't pass
+ * Access, so it proves itself with a one-time ticket whose hash it put into
+ * D1. Only these things can be done with it.
+ */
+async function runForPc(request, env, ctx) {
+  const ticket = request.headers.get("x-only-phil-ticket") ?? "";
+  if (request.method !== "POST" || !/^[0-9a-f]{64}$/.test(ticket)) return json({ error: "Not allowed." }, 403);
+  const db = env.DB;
+  try {
+    const known = await db
+      .prepare("DELETE FROM calendar_tickets WHERE token_hash = ?1 AND expires >= ?2 RETURNING token_hash")
+      .bind(await sha256Hex(ticket), now())
+      .first();
+    if (!known) return json({ error: "Not allowed." }, 403);
+    const body = (await request.json().catch(() => null)) ?? {};
+    if (!isId(body.league)) return json({ error: CALENDAR.noLeague }, 400);
+    const site = await siteValues(db);
+    if (body.do === "name") return await askSportsDb(() => leagueName(sportsDb(site), body.league));
+    if (body.do === "lookup") return await askSportsDb(() => lookUpLeague(sportsDb(site), body.league));
+    if (body.do === "sync") return await syncNow(db, site, body.league, ctx);
+    return json({ error: "Not found." }, 404);
+  } catch (e) {
+    console.error(e);
+    return json({ error: tablesMissing(e) ? CALENDAR.noTables : "The database doesn't answer. Try again in a moment." }, 503);
+  }
+}
+
+/** A problem at TheSportsDB, in words that never contain the key. */
+class SportsDbError extends Error {
+  constructor(message, retryAfter = 0) {
+    super(message);
+    this.retryAfter = retryAfter;
+  }
+}
+
+/** Runs `work`; its result or TheSportsDB's problem becomes the answer. */
+async function askSportsDb(work) {
+  try {
+    return json(await work());
+  } catch (e) {
+    if (!(e instanceof SportsDbError)) throw e;
+    return e.retryAfter ? json({ error: e.message, retry_after: e.retryAfter }, 429) : json({ error: e.message }, 502);
+  }
+}
+
+/** When this Worker instance asked with the free key lately (ms). */
+let asked = [];
+
+/** How long until `n` more requests are fine with the free key (ms). */
+function waitFor(n) {
+  asked = asked.filter((at) => Date.now() - at < FREE_WINDOW_MS);
+  const over = asked.length + n - FREE_REQUESTS;
+  return over > 0 ? Math.max(0, asked[Math.min(over, asked.length) - 1] + FREE_WINDOW_MS - Date.now()) : 0;
+}
+
+/** Asks TheSportsDB, one request at a time and not too quickly. */
+function sportsDb(site) {
+  const own = site[KEY_SETTING];
+  let last = 0;
+  return async (path) => {
+    const wait = Math.max(last + PACE_MS - Date.now(), own ? 0 : waitFor(1));
+    if (wait > 0) await new Promise((done) => setTimeout(done, wait));
+    last = Date.now();
+    if (!own) asked.push(last);
+    let response;
+    let text;
+    try {
+      response = await fetch(`${SPORTSDB}/${own || FREE_KEY}/${path}`, {
+        redirect: "manual",
+        headers: { accept: "application/json", "user-agent": "only-phil" },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+      if (response.status === 200) text = await limitedText(response);
+      else await response.body?.cancel();
+    } catch (e) {
+      if (e instanceof SportsDbError) throw e;
+      throw new SportsDbError("TheSportsDB doesn't answer.");
+    }
+    if (response.status === 429) {
+      const said = Number(response.headers.get("retry-after"));
+      throw new SportsDbError("TheSportsDB gets too many requests right now.", said > 0 ? Math.min(600, Math.ceil(said) + 1) : BUSY_SECS);
+    }
+    if (response.status !== 200) {
+      throw new SportsDbError(`TheSportsDB answered with an error (HTTP ${response.status})${own ? "; check your API key" : ""}.`);
+    }
+    try {
+      const data = JSON.parse(text);
+      if (data && typeof data === "object") return data;
+    } catch {
+      // Not JSON.
+    }
+    throw new SportsDbError(`TheSportsDB sent something unreadable${own ? "; check your API key" : ""}.`);
+  };
+}
+
+async function limitedText(response) {
+  const decoder = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > MAX_RESPONSE) throw new SportsDbError("TheSportsDB sent too much data.");
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+/** The events of an answer that belong to the league and have an id. */
+function eventsOf(data, id) {
+  if (data.events === null) return [];
+  if (!Array.isArray(data.events)) throw new SportsDbError("TheSportsDB sent something unreadable.");
+  return data.events.filter((e) => e && isId(String(e.idEvent ?? "")) && String(e.idLeague ?? "") === id);
+}
+
+async function leagueName(ask, id) {
+  const { leagues } = await ask(`lookupleague.php?id=${id}`);
+  const league = Array.isArray(leagues) ? leagues[0] : null;
+  const name = cleanText(league?.strLeague, MAX_TITLE);
+  if (!name || String(league.idLeague) !== id) throw new SportsDbError("TheSportsDB doesn't know this league.");
+  return { id, name, sport: cleanText(league.strSport, MAX_TEAM) };
+}
+
+/** A league's name, and its next game (the free key gets only one) as a check. */
+async function lookUpLeague(ask, id) {
+  const league = await leagueName(ask, id);
+  const next = eventsOf(await ask(`eventsnextleague.php?id=${id}`), id);
+  return { ...league, games: gamesOf(next).slice(0, 5) };
+}
+
+/** `YYYY-MM-DDTHH:MM:SS` (UTC, or with its own offset) in Unix seconds, or null. */
+function unixOf(timestamp) {
+  const m = /^(20\d\d-\d\d-\d\d)[T ](\d\d:\d\d)(?::\d\d)?(?:\.\d+)?(Z|[+-]\d\d:?\d\d)?$/.exec(timestamp ?? "");
+  if (!m) return null;
+  const ms = Date.parse(`${m[1]}T${m[2]}:00${m[3]?.replace(/^(...)(\d\d)$/, "$1:$2") ?? "Z"}`);
+  return Number.isNaN(ms) ? null : ms / 1000;
+}
+
+const roundOf = (e) => `${e.strSeason}|${e.intRound}`;
+
+/**
+ * Events as rows for the calendar. While a time isn't known, TheSportsDB says
+ * 00:00:00 UTC, which can also be a real start. It counts as open without a
+ * local time next to it, or when the whole round "starts" then.
+ */
+function gamesOf(events) {
+  const midnight = (e) => {
+    const start = unixOf(e.strTimestamp);
+    return start === null || start % DAY_SECS === 0;
+  };
+  const rounds = new Map();
+  for (const e of events) {
+    const round = rounds.get(roundOf(e)) ?? { games: 0, midnight: 0 };
+    round.games++;
+    if (midnight(e)) round.midnight++;
+    rounds.set(roundOf(e), round);
+  }
+  const games = [];
+  for (const e of events) {
+    const day = isDay(e.dateEvent) ? e.dateEvent : "";
+    let start = unixOf(e.strTimestamp);
+    const { games: n, midnight: open } = rounds.get(roundOf(e));
+    const local = /^\d\d:\d\d/.exec(e.strTimeLocal ?? "")?.[0] ?? "00:00";
+    const isOpen = start === null || (midnight(e) && (local === "00:00" || (n > 1 && n === open)));
+    if (isOpen) start = day ? Date.parse(`${day}T00:00:00Z`) / 1000 : start;
+    const title = cleanText(e.strEvent, MAX_TITLE);
+    if (start === null || !title) continue;
+    const status = String(e.strStatus ?? "");
+    games.push({
+      id: String(e.idEvent),
+      title,
+      home: cleanText(e.strHomeTeam, MAX_TEAM),
+      away: cleanText(e.strAwayTeam, MAX_TEAM),
+      start,
+      day: isOpen ? dayOf(start) : "",
+      status: /^canc/i.test(status)
+        ? "cancelled"
+        : /^(pst|postp)/i.test(status) || /^yes$/i.test(e.strPostponed ?? "")
+          ? "postponed"
+          : "",
+    });
+  }
+  return games;
+}
+
+/**
+ * A league's games in the next days. The free API lists only 3
+ * games per day but whole rounds, so: ask for each day, then for every round
+ * seen there.
+ */
+async function findGames(ask, id, today) {
+  const found = new Map();
+  const rounds = new Set();
+  for (let i = 0; i < SYNC_DAYS; i++) {
+    for (const e of eventsOf(await ask(`eventsday.php?d=${dayOf(today + i * DAY_SECS)}&l=${id}`), id)) {
+      found.set(String(e.idEvent), e);
+      if (/^[\w-]{1,20}$/.test(e.strSeason ?? "") && /^\d{1,5}$/.test(e.intRound ?? "")) rounds.add(roundOf(e));
+    }
+  }
+  for (const round of [...rounds].slice(0, MAX_ROUNDS)) {
+    const [season, number] = round.split("|");
+    for (const e of eventsOf(await ask(`eventsround.php?id=${id}&r=${number}&s=${season}`), id)) found.set(String(e.idEvent), e);
+  }
+  return gamesOf([...found.values()])
+    .filter((g) => g.start >= today && g.start < today + (SYNC_DAYS + 2) * DAY_SECS)
+    .slice(0, MAX_LEAGUE_GAMES);
+}
+
+/** Gets a league's games again; if that fails, it keeps the ones it has. */
+async function syncLeague(db, site, id) {
+  const t = now();
+  const today = t - (t % DAY_SECS);
+  const known = await db.prepare("UPDATE calendar_leagues SET tried = ?2 WHERE id = ?1 RETURNING id").bind(id, t).first();
+  if (!known) return { error: CALENDAR.noLeague };
+  let games;
+  try {
+    games = await findGames(sportsDb(site), id, today);
+  } catch (e) {
+    const ours = e instanceof SportsDbError;
+    if (!ours) console.error(e);
+    const error = ours ? e.message : "Something went wrong.";
+    await db.batch([db.prepare("UPDATE calendar_leagues SET error = ?2 WHERE id = ?1").bind(id, error), bump(db)]);
+    return { error, retryAfter: e.retryAfter };
+  }
+  const rows = JSON.stringify(games);
+  await db.batch([
+    // Games that moved out of these days, or are gone; earlier ones stay.
+    db
+      .prepare(
+        `DELETE FROM calendar_games WHERE league_id = ?2 AND start >= ?3
+         AND id NOT IN (SELECT json_extract(value, '$.id') FROM json_each(?1))`,
+      )
+      .bind(rows, id, today),
+    db
+      .prepare(
+        `INSERT INTO calendar_games (id, league_id, title, home, away, start, day, status)
+         SELECT json_extract(value, '$.id'), ?2, json_extract(value, '$.title'), json_extract(value, '$.home'),
+           json_extract(value, '$.away'), json_extract(value, '$.start'), json_extract(value, '$.day'), json_extract(value, '$.status')
+         FROM json_each(?1) WHERE EXISTS (SELECT 1 FROM calendar_leagues WHERE id = ?2)
+         ON CONFLICT (id) DO UPDATE SET league_id = excluded.league_id, title = excluded.title, home = excluded.home,
+           away = excluded.away, start = excluded.start, day = excluded.day, status = excluded.status`,
+      )
+      .bind(rows, id),
+    db.prepare("UPDATE calendar_leagues SET synced = ?2, error = '' WHERE id = ?1").bind(id, now()),
+    db.prepare("DELETE FROM calendar_games WHERE start < ?1").bind(t - KEPT_DAYS * DAY_SECS),
+    db
+      .prepare("DELETE FROM calendar_edits WHERE at < ?1 AND game_id NOT IN (SELECT id FROM calendar_games)")
+      .bind(t - KEPT_DAYS * DAY_SECS),
+    bump(db),
+  ]);
+  return { games: games.length };
+}
+
+/** "Update now" for one league. */
+async function syncNow(db, site, id, ctx) {
+  // The page counts down and asks again, rather than waiting here.
+  const wait = site[KEY_SETTING] ? 0 : waitFor(SYNC_DAYS + 1);
+  if (wait > 0) return json({ error: "Waiting for TheSportsDB's limit per minute.", retry_after: Math.ceil(wait / 1000) }, 429);
+  const work = syncLeague(db, site, id);
+  // Finish even if the page is closed meanwhile.
+  ctx?.waitUntil(work.catch(() => undefined));
+  const { error, retryAfter, games } = await work;
+  if (error === CALENDAR.noLeague) return json({ error }, 400);
+  if (error) return json({ error, ...(retryAfter ? { retry_after: retryAfter } : {}) }, retryAfter ? 429 : 502);
+  return json({ games });
+}
+
+/**
+ * The nightly update. Cloudflare starts it every 3 minutes from 3 to 4 (UTC);
+ * each run gets one league, which stays within the free plan's limits per run
+ * and TheSportsDB's per minute. Failed leagues get another try after the rest.
+ */
+async function nightly(time, env) {
+  const db = env.DB;
+  const night = Math.floor(time / 3600000) * 3600;
+  try {
+    const site = await siteValues(db);
+    if (site.active !== "1") return;
+    const next = await db
+      .prepare(
+        `SELECT id FROM calendar_leagues WHERE tried < ?1 OR (error <> '' AND tried < ?2)
+         ORDER BY tried >= ?1, tried, id LIMIT 1`,
+      )
+      .bind(night, Math.floor(time / 1000) - 5 * 60)
+      .first();
+    if (next) await syncLeague(db, site, next.id);
+  } catch (e) {
+    if (!tablesMissing(e)) throw e;
+  }
 }
 
 // ---------- Helpers ----------

@@ -6,7 +6,8 @@
 -- password), next_prediction_id, tz (the PC's UTC offset in minutes),
 -- wrapped_collect, wrapped_button, active ('1': this database is in use),
 -- worker_changes (bumped by the Worker whenever it writes), access_team and
--- access_aud (who may open the Worker's admin page; D1 only, set by hand).
+-- access_aud (who may open the Worker's admin page; D1 only, set by hand),
+-- sportsdb_key (Phil's own TheSportsDB key; D1 only, never copied).
 CREATE TABLE IF NOT EXISTS site (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL

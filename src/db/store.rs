@@ -47,7 +47,11 @@ pub async fn load(db: &Db) -> Result<Snapshot, DbError> {
             sql!("SELECT id, data FROM predictions ORDER BY id"),
             sql!("SELECT data FROM gifts ORDER BY id"),
             sql!("SELECT id, name_key, text FROM notices ORDER BY id"),
-            sql!("SELECT key, value FROM site"),
+            // Not the API key: the PC keeps a copy of this in a file.
+            sql!(
+                "SELECT key, value FROM site WHERE key <> ?1",
+                crate::calendar::KEY_SETTING
+            ),
         ])
         .await?
         .into_iter();
@@ -321,16 +325,48 @@ const TABLES: &[(&str, &[&str])] = &[
     ("notices", &["id", "name_key", "text", "at"]),
     ("wrapped_lines", &["id", "year", "line", "src"]),
     ("wrapped_cache", &["year", "who", "data", "updated"]),
+    (
+        "calendar_leagues",
+        &[
+            "id", "name", "sport", "teams", "added", "tried", "synced", "error",
+        ],
+    ),
+    (
+        "calendar_games",
+        &[
+            "id",
+            "league_id",
+            "title",
+            "home",
+            "away",
+            "start",
+            "day",
+            "status",
+        ],
+    ),
+    (
+        "calendar_edits",
+        &["game_id", "hidden", "title", "start", "at"],
+    ),
+    (
+        "calendar_entries",
+        &[
+            "id", "title", "note", "day", "time", "zone", "repeat", "until",
+        ],
+    ),
+    ("calendar_free_days", &["day"]),
 ];
 
 /// Site keys that belong to one database and are never copied (`access_*`:
-/// who may open the Worker's admin page).
+/// who may open the Worker's admin page; `sportsdb_key`: only the Worker
+/// uses it).
 const OWN_KEYS: &[&str] = &[
     "schema_version",
     "worker_changes",
     "active",
     "access_team",
     "access_aud",
+    crate::calendar::KEY_SETTING,
 ];
 
 /// Rows read per request.

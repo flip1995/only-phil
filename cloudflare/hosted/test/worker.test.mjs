@@ -8,7 +8,9 @@ import { Miniflare } from "miniflare";
 
 const dir = new URL("..", import.meta.url);
 const vectors = JSON.parse(readFileSync(new URL("test-vectors.json", dir), "utf8"));
-const schema = readFileSync(new URL("../../src/db/schema/001_init.sql", dir), "utf8");
+const schemas = ["001_init", "002_calendar"].map((name) =>
+  readFileSync(new URL(`../../src/db/schema/${name}.sql`, dir), "utf8"),
+);
 const b64 = (text) => Buffer.from(text).toString("base64");
 const ACCESS_TEAM = "test-team";
 const ACCESS_AUD = "ab".repeat(32);
@@ -19,19 +21,21 @@ const assets = {
   "/admin.html": ["text/html", b64("<html>admin</html>")],
   "/assets/app.js": ["text/javascript", b64("console.log(1)")],
 };
-const script = readFileSync(new URL("worker.js", dir), "utf8").replace(
-  "const ASSETS = {};",
-  `const ASSETS = ${JSON.stringify(assets)};`,
-);
+const script = readFileSync(new URL("worker.js", dir), "utf8")
+  .replace("const ASSETS = {};", `const ASSETS = ${JSON.stringify(assets)};`)
+  // No waiting between requests to the pretend TheSportsDB.
+  .replace("const PACE_MS = 500;", "const PACE_MS = 0;")
+  .replace("const FETCH_TIMEOUT_MS = 10000;", "const FETCH_TIMEOUT_MS = 300;");
 const SITE = "https://stream.example.com";
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
-/** A Worker with an empty database; `pc.on` says whether "the PC" answers. */
-async function setup({ active = true } = {}) {
-  const pc = { on: false, seen: [], keys: [], certsStatus: 200, certsAsked: 0 };
+/** A Worker with an empty database; `pc.on` says whether "the PC" answers,
+ * `pc.sports` what TheSportsDB does. */
+async function setup({ active = true, calendar = true, limited = false } = {}) {
+  const pc = { on: false, seen: [], keys: [], certsStatus: 200, certsAsked: 0, sports: null, asked: [] };
   const mf = new Miniflare({
     modules: true,
-    script,
+    script: limited ? script : script.replace("const FREE_WINDOW_MS = 62000;", "const FREE_WINDOW_MS = 0;"),
     compatibilityDate: "2025-09-01",
     d1Databases: ["DB"],
     outboundService: async (request) => {
@@ -39,13 +43,20 @@ async function setup({ active = true } = {}) {
         pc.certsAsked++;
         return new Response(JSON.stringify({ keys: pc.keys }), { status: pc.certsStatus });
       }
+      const url = new URL(request.url);
+      if (url.hostname === "www.thesportsdb.com") {
+        pc.asked.push(url.pathname + url.search);
+        return pc.sports(url);
+      }
       pc.seen.push(`${request.method} ${new URL(request.url).pathname}`);
       if (!pc.on) return new Response("tunnel down", { status: 530 });
       return new Response(`PC: ${request.method} ${await request.text()}`);
     },
   });
   const db = await mf.getD1Database("DB");
-  const statements = schema
+  const statements = schemas
+    .slice(0, calendar ? 2 : 1)
+    .join("\n")
     .split("\n")
     .map((line) => line.split("--")[0])
     .join("\n")
@@ -701,6 +712,373 @@ test("admin: a new viewer password logs everybody out", async () => {
     assert.equal((await b.call("/api/session")).json.authenticated, false);
     assert.equal((await b.call("/api/login", { password: "hunter42" })).status, 401);
     assert.equal((await b.call("/api/login", { password: "neu 🙂 pass" })).status, 200);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+// ---------- Calendar ----------
+
+const DAY = 24 * 3600;
+const dayAt = (unix) => new Date(unix * 1000).toISOString().slice(0, 10);
+
+/** An event as TheSportsDB sends it. */
+function event(id, start, more = {}) {
+  const time = new Date(start * 1000).toISOString();
+  return {
+    idEvent: String(id),
+    idLeague: "77",
+    strEvent: `Home ${id} vs Away ${id}`,
+    strHomeTeam: `Home ${id}`,
+    strAwayTeam: `Away ${id}`,
+    strSeason: "2026-2027",
+    intRound: "5",
+    dateEvent: time.slice(0, 10),
+    strTimestamp: time.slice(0, 19),
+    strTimeLocal: "19:00:00",
+    strStatus: "NS",
+    strPostponed: "no",
+    ...more,
+  };
+}
+
+/** TheSportsDB with these events: 3 per day, whole rounds. */
+function sportsDbWith(events) {
+  const answer = (list) => Response.json({ events: list.length ? list : null });
+  return (url) => {
+    const q = url.searchParams;
+    if (url.pathname.endsWith("/lookupleague.php")) {
+      return Response.json({ leagues: [{ idLeague: q.get("id"), strLeague: " Some\nLeague ", strSport: "Chess" }] });
+    }
+    if (url.pathname.endsWith("/eventsnextleague.php")) return answer(events.slice(0, 1));
+    if (url.pathname.endsWith("/eventsday.php")) return answer(events.filter((e) => e.dateEvent === q.get("d")).slice(0, 3));
+    if (url.pathname.endsWith("/eventsround.php")) {
+      return answer(events.filter((e) => e.intRound === q.get("r") && e.strSeason === q.get("s")));
+    }
+    return new Response("?", { status: 404 });
+  };
+}
+
+/** The admin page's setup with a league, 77. */
+async function calendarSetup(options) {
+  const all = await adminSetup(options);
+  const cal = (path, body, method = body === undefined ? "GET" : "POST") => all.call(`/admin/api/calendar${path}`, { method, body });
+  await all.db.prepare("INSERT INTO calendar_leagues (id, name) VALUES ('77', 'Some League')").run();
+  return { ...all, cal };
+}
+
+test("calendar: rules match the test vectors", async () => {
+  const { mf, db, pc, cal } = await calendarSetup();
+  try {
+    const v = vectors.calendar;
+    pc.sports = sportsDbWith([]);
+    for (const { in: link, ok } of v.league_links) {
+      const r = await cal("/leagues/look-up", { link });
+      if (ok) assert.deepEqual([r.status, r.json], [200, { id: ok, name: "Some League", sport: "Chess", games: [] }], link);
+      else assert.deepEqual([r.status, r.json.error], [400, v.bad_league], link);
+    }
+    for (const { in: entry, ok, error } of v.entries) {
+      await db.prepare("DELETE FROM calendar_entries").run();
+      const r = await cal("/entries", entry);
+      if (error) {
+        assert.deepEqual([r.status, r.json.error], [400, error], JSON.stringify(entry));
+        continue;
+      }
+      assert.equal(r.status, 200, r.text);
+      const { id, ...row } = await db.prepare("SELECT * FROM calendar_entries").first();
+      assert.match(id, /^[0-9a-f]{16}$/);
+      assert.deepEqual(row, ok);
+    }
+    for (const { in: teams, ok } of v.teams) {
+      assert.equal((await cal("/leagues/77", { teams })).status, 200);
+      assert.deepEqual((await cal("")).json.leagues[0].teams, ok);
+    }
+    assert.equal((await cal("/leagues/77", { teams: Array.from({ length: 41 }, (_, i) => `T${i}`) })).status, 400);
+    assert.equal((await cal("/leagues/77", { teams: "x" })).status, 400);
+    for (const [i, [home, away]] of v.matching.games.entries()) {
+      await db
+        .prepare("INSERT INTO calendar_games (id, league_id, title, home, away, start) VALUES (?1, '77', 't', ?2, ?3, ?4)")
+        .bind(String(i), home, away, seconds() + i)
+        .run();
+    }
+    for (const { teams, ok } of v.matching.cases) {
+      await cal("/leagues/77", { teams });
+      assert.deepEqual((await cal("")).json.games.map((g) => Number(g.id)), ok, JSON.stringify(teams));
+    }
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("calendar: a league's games", async () => {
+  const { mf, db, pc, cal } = await calendarSetup();
+  try {
+    const t = seconds();
+    const today = t - (t % DAY);
+    const at = (days, hours) => today + days * DAY + hours * 3600;
+    const events = [
+      ...[1, 2, 3, 4, 5].map((id) => event(id, at(2, 12 + id))),
+      event(6, at(4, 0), { intRound: "6" }), // alone in the round, with a local time: really at midnight
+      event(7, at(5, 0), { intRound: "7" }),
+      event(8, at(5, 0), { intRound: "7" }), // a whole round at midnight: open
+      event(9, at(1, 0), { intRound: "8", strTimeLocal: "00:00:00" }),
+      event(10, at(6, 12), { intRound: "8", strPostponed: "yes" }),
+      event(11, at(6, 13), { intRound: "8", strStatus: "CANC" }),
+      event(12, at(6, 14), { intRound: "0", strTimestamp: `${dayAt(at(6, 14))}T14:00:00+02:00` }),
+      event(13, at(30, 14)), // later in round 5
+      event(14, at(3, 14), { idLeague: "78" }),
+      event(15, at(3, 15), { idEvent: "15; DROP" }),
+      event(16, at(3, 16), { strEvent: `<img src=x>\u0000${"y".repeat(500)}`, strHomeTeam: null, strAwayTeam: { a: 1 } }),
+      event(17, at(3, 17), { strTimestamp: null, dateEvent: "soon" }),
+      event(18, at(3, 18), { strSeason: "../x", intRound: "1&x=2" }),
+    ];
+    pc.sports = sportsDbWith(events);
+    const before = await changes(db);
+    const r = await cal("/leagues/77/sync", {});
+    assert.equal(r.status, 200, r.text);
+    assert.equal(await changes(db), before + 1);
+    assert.ok(pc.asked.length <= 7 + 6, `${pc.asked.length} requests`);
+    assert.ok(pc.asked.every((p) => p.startsWith("/api/v1/json/123/")));
+    assert.ok(!pc.asked.some((p) => p.includes("..") || p.includes("x=2")));
+    assert.deepEqual(pc.seen, [], "nothing reaches the PC");
+    const { games, leagues } = (await cal("")).json;
+    const game = (id) => games.find((g) => g.id === String(id));
+    for (const id of [1, 2, 3, 4, 5]) assert.equal(game(id).start, at(2, 12 + id));
+    assert.deepEqual([game(6).start, game(6).day], [at(4, 0), ""]);
+    assert.equal(game(7).day, dayAt(at(5, 0)));
+    assert.equal(game(8).day, dayAt(at(5, 0)));
+    assert.equal(game(9).day, dayAt(at(1, 0)));
+    assert.equal(game(10).status, "postponed");
+    assert.equal(game(11).status, "cancelled");
+    assert.equal(game(12).start, at(6, 12));
+    assert.equal([...game(16).title].length, 80);
+    assert.ok(game(16).title.startsWith("<img src=x>yyy"), "shown as text by the pages");
+    for (const id of [13, 14, 15, 17]) assert.equal(game(id), undefined, `game ${id}`);
+    assert.ok(leagues[0].synced >= t && leagues[0].error === "");
+    assert.ok(leagues[0].known_teams.includes("Home 1") && leagues[0].known_teams.includes("Away 5"));
+
+    // Changes by Phil survive the next update; moved and gone games follow.
+    assert.equal((await cal("/games/1", { hidden: true })).status, 200);
+    assert.equal((await cal("/games/2", { title: "Final", start: at(2, 20) })).status, 200);
+    assert.equal((await cal("/games/99", { hidden: true })).json.error, "No such game.");
+    assert.equal((await cal("/games/2", { start: 5 })).status, 400);
+    await db.prepare("INSERT INTO calendar_games (id, league_id, title, start) VALUES ('50', '77', 'Yesterday', ?1)").bind(today - 3600).run();
+    pc.sports = sportsDbWith([event(1, at(2, 13)), event(2, at(3, 14)), event(3, at(20, 15))]);
+    assert.deepEqual((await cal("/leagues/77/sync", {})).json, { games: 2 });
+    const later = (await cal("")).json.games;
+    assert.deepEqual(later.map((g) => g.id).sort(), ["1", "2", "50"]);
+    assert.equal(later.find((g) => g.id === "1").hidden, 1);
+    const two = later.find((g) => g.id === "2");
+    assert.deepEqual([two.title, two.start, two.found_title, two.found_start], ["Final", at(2, 20), "Home 2 vs Away 2", at(3, 14)]);
+    assert.equal((await cal("/games/2", undefined, "DELETE")).status, 200);
+    assert.equal((await cal("")).json.games.find((g) => g.id === "2").title, "Home 2 vs Away 2");
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("calendar: a failed update keeps the games and never shows the key", async () => {
+  const { mf, db, pc, cal } = await calendarSetup();
+  try {
+    const key = "my-secret-key";
+    pc.sports = sportsDbWith([event(1, seconds() + 3600)]);
+    assert.equal((await cal("/leagues/77/sync", {})).status, 200);
+    for (const bad of ["a/b", "x y", "k".repeat(65)]) assert.equal((await cal("/key", { key: bad })).status, 400);
+    assert.equal((await cal("/key", { key })).status, 200);
+    const failures = {
+      busy: [() => new Response("slow down", { status: 429 }), 429],
+      "busy for longer": [() => new Response("", { status: 429, headers: { "retry-after": "120" } }), 429],
+      error: [() => new Response(`no ${key}`, { status: 500 }), 502],
+      redirect: [() => new Response(null, { status: 302, headers: { location: "https://elsewhere.example/" } }), 502],
+      "not JSON": [() => new Response("<html>"), 502],
+      "no list": [() => Response.json({ events: "x" }), 502],
+      "no events": [() => Response.json({}), 502],
+      null: [() => Response.json(null), 502],
+      "too much": [() => new Response("x".repeat(1100000)), 502],
+      "no answer": [() => new Promise((done) => setTimeout(() => done(new Response("late")), 1000)), 502],
+      "fails in the middle": [
+        (url) => (url.pathname.includes("eventsround") ? new Response("", { status: 503 }) : sportsDbWith([event(2, seconds() + 60)])(url)),
+        502,
+      ],
+    };
+    for (const [name, [answer, status]] of Object.entries(failures)) {
+      pc.sports = answer;
+      const r = await cal("/leagues/77/sync", {});
+      assert.equal(r.status, status, name);
+      if (status === 429) assert.equal(r.json.retry_after, name === "busy" ? 70 : 121);
+      const all = await cal("");
+      assert.deepEqual(all.json.games.map((g) => g.id), ["1"], name);
+      assert.equal(all.json.leagues[0].error, r.json.error, name);
+      assert.ok(!r.text.includes(key) && !all.text.includes(key), name);
+      assert.equal(all.json.own_key, true);
+    }
+    assert.ok(pc.asked.at(-1).startsWith(`/api/v1/json/${key}/`));
+    assert.ok(!(await call(mf, "/admin/api/data")).includes(key));
+    assert.equal((await cal("/key", { key: "" })).status, 200);
+    pc.sports = sportsDbWith([]);
+    assert.deepEqual((await cal("/leagues/77/sync", {})).json, { games: 0 });
+    assert.ok(pc.asked.at(-1).startsWith("/api/v1/json/123/"));
+    const { json } = await cal("");
+    assert.deepEqual([json.games, json.leagues[0].error, json.own_key], [[], "", false]);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+/** The text of a page behind Access. */
+async function call(mf, path) {
+  return (await mf.dispatchFetch(`${SITE}${path}`, { headers: { "cf-access-jwt-assertion": token() } })).text();
+}
+
+test("calendar: leagues, entries and free days", async () => {
+  const { mf, db, pc, cal, count } = await calendarSetup();
+  try {
+    pc.sports = sportsDbWith([event(1, seconds() + 3600)]);
+    const looked = (await cal("/leagues/look-up", { link: "77" })).json;
+    assert.deepEqual([looked.name, looked.games.length], ["Some League", 1]);
+    assert.deepEqual((await cal("/leagues", { link: "https://www.thesportsdb.com/league/5-x", teams: ["A"] })).json, { id: "5" });
+    for (let i = 100; i < 110; i++) await db.prepare("INSERT INTO calendar_leagues (id, name) VALUES (?1, 'x')").bind(String(i)).run();
+    assert.match((await cal("/leagues", { link: "6" })).json.error, /most leagues/);
+    assert.equal(await count("calendar_leagues"), 12);
+    await cal("/leagues/77/sync", {});
+    assert.equal(await count("calendar_games"), 1);
+    assert.equal((await cal("/leagues/77", undefined, "DELETE")).status, 200);
+    assert.equal(await count("calendar_games"), 0);
+    assert.equal((await cal("/leagues/77", undefined, "DELETE")).json.error, "No such league.");
+    assert.equal((await cal("/leagues/77/sync", {})).status, 400);
+    pc.sports = () => Response.json({ leagues: null });
+    assert.match((await cal("/leagues", { link: "9999" })).json.error, /doesn't know/);
+
+    const today = dayAt(seconds());
+    const entry = { title: "Movie", day: today, time: "20:00", zone: "Europe/Berlin" };
+    await cal("/entries", { ...entry, day: "2020-01-01" });
+    await cal("/entries", entry);
+    const [saved, ...none] = (await cal("")).json.entries;
+    assert.equal(none.length, 0, "old ones go");
+    assert.equal((await cal(`/entries/${saved.id}`, { ...entry, title: "Quiz" })).status, 200);
+    assert.equal((await cal("/entries/abc", entry)).json.error, "No such entry.");
+    assert.equal((await cal("/free-days", { days: [today, "2099-12-31"], free: true })).status, 200);
+    assert.equal((await cal("/free-days", { days: [today], free: true })).status, 200);
+    for (const body of [{ days: [], free: true }, { days: ["2027-02-30"], free: true }, { days: [today] }, {}]) {
+      assert.equal((await cal("/free-days", body)).status, 400);
+    }
+
+    // Friends: after the viewer login, without what is Phil's.
+    assert.equal((await browser(mf).call("/api/calendar")).status, 401);
+    const friend = await loggedIn(mf);
+    const seen = (await friend.call("/api/calendar")).json;
+    assert.deepEqual(Object.keys(seen), ["entries", "games", "free_days"]);
+    assert.equal(seen.entries[0].title, "Quiz");
+    assert.deepEqual(seen.free_days, [today, "2099-12-31"]);
+    await cal("/free-days", { days: [today], free: false });
+    assert.deepEqual((await friend.call("/api/calendar")).json.free_days, ["2099-12-31"]);
+    assert.equal((await cal(`/entries/${saved.id}`, undefined, "DELETE")).status, 200);
+    assert.equal(await count("calendar_entries"), 0);
+    assert.equal((await cal("/nothing", {})).status, 404);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("calendar: hidden games stay with Phil", async () => {
+  const { mf, pc, cal } = await calendarSetup();
+  try {
+    pc.sports = sportsDbWith([event(1, seconds() + 3600), event(2, seconds() + 7200)]);
+    await cal("/leagues/77/sync", {});
+    await cal("/games/1", { hidden: true });
+    const { games } = (await (await loggedIn(mf)).call("/api/calendar")).json;
+    assert.deepEqual(games.map((g) => g.id), ["2"]);
+    assert.deepEqual(Object.keys(games[0]), ["id", "league", "title", "start", "day", "status"]);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("calendar: the PC's requests need a one-time ticket", async () => {
+  const { mf, db, pc } = await calendarSetup();
+  try {
+    pc.on = true;
+    pc.sports = sportsDbWith([event(1, seconds() + 3600)]);
+    const run = async (ticket, body, method = "POST") => {
+      const headers = { "content-type": "application/json", ...(ticket ? { "x-only-phil-ticket": ticket } : {}) };
+      const res = await mf.dispatchFetch(`${SITE}/api/calendar/run`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body) });
+      return { status: res.status, json: await res.json() };
+    };
+    const newTicket = async (ticket, expires = seconds() + 60) => {
+      await db.prepare("INSERT INTO calendar_tickets VALUES (?1, ?2)").bind(sha256(ticket), expires).run();
+      return ticket;
+    };
+    const sync = { do: "sync", league: "77" };
+    const good = "ab".repeat(32);
+    for (const bad of [null, "x", good, sha256(good)]) assert.equal((await run(bad, sync)).status, 403);
+    await newTicket(good);
+    assert.equal((await run(sha256(good), sync)).status, 403, "the hash itself is no ticket");
+    assert.deepEqual(await run(good, sync), { status: 200, json: { games: 1 } });
+    assert.equal((await run(good, sync)).status, 403, "works once");
+    assert.equal((await run(await newTicket("cd".repeat(32), seconds() - 1), sync)).status, 403, "too old");
+    assert.equal((await run(await newTicket("ef".repeat(32)), { do: "lookup", league: "77" })).json.name, "Some League");
+    assert.equal((await run(await newTicket("01".repeat(32)), { do: "sync", league: "7/../" })).status, 400);
+    assert.equal((await run(await newTicket("02".repeat(32)), { do: "delete", league: "77" })).status, 404);
+    assert.equal((await run(await newTicket("03".repeat(32)), sync, "GET")).status, 403);
+    assert.deepEqual(pc.seen, [], "never passed on to the PC");
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("calendar: the nightly update takes one league per run", async () => {
+  const { mf, db, pc, site } = await calendarSetup();
+  try {
+    await db.prepare("INSERT INTO calendar_leagues (id, name) VALUES ('78', 'x'), ('79', 'y')").run();
+    pc.sports = (url) => (url.searchParams.get("l") === "78" ? new Response("", { status: 429 }) : Response.json({ events: null }));
+    const worker = await mf.getWorker();
+    const night = Math.floor(Date.now() / 3600000) * 3600000;
+    const run = async (minute) => {
+      pc.asked.length = 0;
+      await worker.scheduled({ scheduledTime: new Date(night + minute * 60000), cron: "*/3 3 * * *" });
+      return [...new Set(pc.asked.map((p) => p.match(/l=(\d+)/)[1]))];
+    };
+    assert.deepEqual([await run(0), await run(3), await run(6)], [["77"], ["78"], ["79"]]);
+    assert.deepEqual(await run(7), [], "all done; 78 was tried just now");
+    const minutes = (Date.now() - night) / 60000;
+    assert.deepEqual(await run(minutes + 6), ["78"], "another try later");
+    assert.deepEqual(await run(minutes + 6 + 60), ["77"], "the next night");
+    await site("active", "0");
+    assert.deepEqual(await run(minutes + 200), [], "hosting is off");
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("calendar: works without its tables until the new only-phil ran", async () => {
+  const { mf, call } = await adminSetup({ calendar: false });
+  try {
+    const friend = await loggedIn(mf);
+    assert.deepEqual((await friend.call("/api/calendar")).json, { entries: [], games: [], free_days: [] });
+    const r = await call("/admin/api/calendar");
+    assert.equal(r.status, 503);
+    assert.match(r.json.error, /isn't ready/);
+    await (await mf.getWorker()).scheduled({ scheduledTime: new Date(), cron: "" });
+    const run = await mf.dispatchFetch(`${SITE}/api/calendar/run`, { method: "POST", headers: { "x-only-phil-ticket": "ab".repeat(32) } });
+    assert.equal(run.status, 503);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("calendar: stays below the free key's limit", async () => {
+  const { mf, pc, cal } = await calendarSetup({ limited: true });
+  try {
+    pc.sports = sportsDbWith([]);
+    assert.equal((await cal("/leagues/77/sync", {})).status, 200);
+    assert.equal(pc.asked.length, 7);
+    const r = await cal("/leagues/77/sync", {});
+    assert.equal(r.status, 429);
+    assert.ok(r.json.retry_after > 50 && r.json.retry_after <= 62, r.text);
+    assert.equal(pc.asked.length, 7, "not even tried");
+    assert.equal((await cal("")).json.leagues[0].error, "", "no failure");
+    await cal("/key", { key: "own" });
+    assert.equal((await cal("/leagues/77/sync", {})).status, 200, "another limit with an own key");
   } finally {
     await mf.dispose();
   }

@@ -204,6 +204,17 @@ impl Api {
         .map(|_| ())
     }
 
+    /// Sets when Cloudflare runs the Worker by itself (UTC).
+    pub async fn schedule_worker(&self, name: &str, cron: &str) -> Result<(), String> {
+        self.call(
+            self.http
+                .put(self.account_url(&format!("/workers/scripts/{name}/schedules")))
+                .json(&json!([{ "cron": cron }])),
+        )
+        .await
+        .map(|_| ())
+    }
+
     /// The zone (domain) the address belongs to: `a.b.example.com` is tried
     /// as `a.b.example.com`, `b.example.com`, `example.com`.
     pub async fn zone_for(&self, host: &str) -> Result<String, String> {
@@ -347,6 +358,7 @@ mod tests {
         let c2 = calls.clone();
         let c3 = calls.clone();
         let c4 = calls.clone();
+        let c5 = calls.clone();
         let app = axum::Router::new()
             .route(
                 "/accounts/acc/d1/database",
@@ -364,6 +376,13 @@ mod tests {
                     assert!(text.contains("\"id\":\"db-1\""), "D1 binding");
                     assert!(text.contains("application/javascript+module"));
                     log(&c2, "upload".into());
+                    Json(json!({"success": true, "result": {}}))
+                }),
+            )
+            .route(
+                "/accounts/acc/workers/scripts/only-phil/schedules",
+                put(move |Json(body): Json<Value>| async move {
+                    log(&c5, format!("schedule {body}"));
                     Json(json!({"success": true, "result": {}}))
                 }),
             )
@@ -405,6 +424,7 @@ mod tests {
         api.upload_worker("only-phil", "export default {}", "db-1")
             .await
             .unwrap();
+        api.schedule_worker("only-phil", "0 3 * * *").await.unwrap();
         let zone = api.zone_for("stream.example.com").await.unwrap();
         assert_eq!(zone, "z1");
         let notes = api
@@ -417,6 +437,7 @@ mod tests {
             [
                 "create db \"only-phil\"",
                 "upload",
+                "schedule [{\"cron\":\"0 3 * * *\"}]",
                 "route \"stream.example.com/*\" \"only-phil\"",
                 "route \"stream.example.com/api/ws*\" null",
             ]

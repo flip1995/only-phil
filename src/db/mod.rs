@@ -102,6 +102,8 @@ pub struct Db {
     status: Mutex<SyncStatus>,
     /// D1 only: Wrapped lines this PC read already (D1 bills rows read).
     wrapped: Mutex<WrappedMirror>,
+    /// D1 only: the calendar as last read (see [`crate::calendar`]).
+    calendar: Mutex<Option<(std::time::Instant, serde_json::Value)>>,
     /// Set when the app switches away from this database.
     retired: std::sync::atomic::AtomicBool,
 }
@@ -128,6 +130,7 @@ impl Db {
             pending_path,
             status: Mutex::default(),
             wrapped: Mutex::default(),
+            calendar: Mutex::default(),
             retired: Default::default(),
         })
     }
@@ -323,6 +326,11 @@ impl Db {
     /// D1: the Wrapped lines this PC already read (see [`crate::wrapped`]).
     pub(crate) fn wrapped_mirror(&self) -> &Mutex<WrappedMirror> {
         &self.wrapped
+    }
+
+    /// D1: the friends' calendar as last read, and when.
+    pub(crate) fn calendar_copy(&self) -> &Mutex<Option<(std::time::Instant, serde_json::Value)>> {
+        &self.calendar
     }
 }
 

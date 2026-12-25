@@ -32,6 +32,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/session", get(session))
         .route("/api/ws", get(ws))
         .route("/api/wrapped", get(wrapped))
+        .route("/api/calendar", get(calendar))
         .route("/api/account", get(account))
         .route("/api/account/create", post(create_account))
         .route("/api/account/login", post(account_login))
@@ -216,6 +217,23 @@ fn require_account(state: &AppState, headers: &HeaderMap) -> Result<String, Resp
 
 fn fail(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
+}
+
+/// What Phil streams this week and next week, for logged-in friends.
+async fn calendar(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_logged_in(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match crate::calendar::for_friends(&state.game.db()).await {
+        Ok(calendar) => Json(calendar).into_response(),
+        Err(e) => {
+            tracing::warn!("calendar: {e}");
+            fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The calendar isn't available right now.",
+            )
+        }
+    }
 }
 
 #[derive(Deserialize)]

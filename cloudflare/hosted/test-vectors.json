@@ -63,5 +63,72 @@
     { "balance": 100, "to": "Nobody", "amount": 1, "error": "There's no friend with that name." },
     { "balance": 100, "to": "ANNA", "amount": 30, "message": " for the beer ", "after": 70, "notice": "Max gave you 30 ★: for the beer" },
     { "balance": 100, "to": "Anna", "amount": 100, "after": 0, "notice": "Max gave you 100 ★." }
-  ]
+  ],
+  "calendar": {
+    "league_links": [
+      { "in": "1234", "ok": "1234" },
+      { "in": " 1234 ", "ok": "1234" },
+      { "in": "https://www.thesportsdb.com/league/1234-some-league", "ok": "1234" },
+      { "in": "http://thesportsdb.com/league/1234", "ok": "1234" },
+      { "in": "thesportsdb.com/league/1234?x=1", "ok": "1234" },
+      { "in": "https://www.thesportsdb.com/season/1234-some-league/2026-2027", "ok": "1234" },
+      { "in": "" },
+      { "in": "-5" },
+      { "in": "12345678901" },
+      { "in": "some league" },
+      { "in": "https://www.thesportsdb.com/team/1234-some-team" },
+      { "in": "https://www.thesportsdb.com/league/" },
+      { "in": "https://www.thesportsdb.com/league/1234abc" },
+      { "in": "https://evil.example/league/1234" },
+      { "in": "https://evil.example/thesportsdb.com/league/1234" },
+      { "in": "https://www.thesportsdb.com.evil.example/league/1234" },
+      { "in": "../1234" }
+    ],
+    "bad_league": "Paste a league's address from thesportsdb.com, or its number.",
+    "entries": [
+      {
+        "in": { "title": " Movie \u0007 night\n", "note": "", "day": "2027-02-28", "time": "20:15", "zone": "Europe/Berlin" },
+        "ok": { "title": "Movie night", "note": "", "day": "2027-02-28", "time": "20:15", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+      },
+      {
+        "in": { "title": "<b>x</b>", "note": " a  b ", "day": "2028-02-29", "time": "00:00", "zone": "UTC", "repeat": "weekly", "until": "2028-02-29" },
+        "ok": { "title": "<b>x</b>", "note": "a b", "day": "2028-02-29", "time": "00:00", "zone": "UTC", "repeat": "weekly", "until": "2028-02-29" }
+      },
+      {
+        "in": { "title": "No end", "day": "2027-01-01", "time": "23:59", "zone": "America/Argentina/Buenos_Aires", "repeat": "daily", "until": "" },
+        "ok": { "title": "No end", "note": "", "day": "2027-01-01", "time": "23:59", "zone": "America/Argentina/Buenos_Aires", "repeat": "daily", "until": "" }
+      },
+      {
+        "in": { "title": "Once", "day": "2027-01-01", "time": "12:00", "zone": "UTC", "repeat": "", "until": "2020-01-01" },
+        "ok": { "title": "Once", "note": "", "day": "2027-01-01", "time": "12:00", "zone": "UTC", "repeat": "", "until": "" }
+      },
+      { "in": { "title": "  ", "day": "2027-01-01", "time": "12:00", "zone": "UTC" }, "error": "Enter a title." },
+      { "in": { "title": "x", "day": "2027-02-29", "time": "12:00", "zone": "UTC" }, "error": "Enter a date and a time." },
+      { "in": { "title": "x", "day": "2027-13-01", "time": "12:00", "zone": "UTC" }, "error": "Enter a date and a time." },
+      { "in": { "title": "x", "day": "1999-01-01", "time": "12:00", "zone": "UTC" }, "error": "Enter a date and a time." },
+      { "in": { "title": "x", "day": "2027-1-1", "time": "12:00", "zone": "UTC" }, "error": "Enter a date and a time." },
+      { "in": { "title": "x", "day": "2027-01-01", "time": "24:00", "zone": "UTC" }, "error": "Enter a date and a time." },
+      { "in": { "title": "x", "day": "2027-01-01", "time": "12:60", "zone": "UTC" }, "error": "Enter a date and a time." },
+      { "in": { "title": "x", "day": "2027-01-01", "time": "", "zone": "UTC" }, "error": "Enter a date and a time." },
+      { "in": { "title": "x", "day": "2027-01-01", "time": "12:00", "zone": "" }, "error": "Unknown time zone." },
+      { "in": { "title": "x", "day": "2027-01-01", "time": "12:00", "zone": "<script>" }, "error": "Unknown time zone." },
+      { "in": { "title": "x", "day": "2027-01-01", "time": "12:00", "zone": "UTC", "repeat": "hourly" }, "error": "Repeat daily, weekly or not at all." },
+      { "in": { "title": "x", "day": "2027-01-02", "time": "12:00", "zone": "UTC", "repeat": "daily", "until": "2027-01-01" }, "error": "The repeat ends before it starts." }
+    ],
+    "teams": [
+      { "in": [" Red  Team", "red team", "", "Blue"], "ok": ["Red Team", "Blue"] },
+      { "in": [], "ok": [] }
+    ],
+    "matching": {
+      "_about": "Which of these games (home, away) a list of teams picks.",
+      "games": [["Red Team", "Blue Team"], ["Blue Team II", "Green"], ["", ""]],
+      "cases": [
+        { "teams": [], "ok": [0, 1, 2] },
+        { "teams": ["blue team"], "ok": [0, 1] },
+        { "teams": ["Red"], "ok": [0] },
+        { "teams": ["Green", "Red Team"], "ok": [0, 1] },
+        { "teams": ["%"], "ok": [] }
+      ]
+    }
+  }
 }

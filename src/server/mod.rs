@@ -1,6 +1,7 @@
 //! HTTP servers: the viewer page (friends) and the control panel (streamer).
 
 pub mod assets;
+mod calendar;
 pub mod control;
 pub mod viewer;
 
