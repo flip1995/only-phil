@@ -1,4 +1,4 @@
-// The online admin page (/admin on the site): accounts, points, gifts,
+// The online admin page (/admin on the site): calendar, accounts, points, gifts,
 // predictions (to read) and the viewer password, with the PC on or off. Only
 // the hosted-mode Worker serves it, behind Cloudflare Access.
 import {
@@ -11,6 +11,7 @@ import {
   showUsers,
   type User,
 } from "./game-lists";
+import { CalendarSection } from "./calendar-admin";
 import "./style.css";
 
 type Data = {
@@ -32,6 +33,7 @@ const usersStatus = el("p", { className: "error" });
 const giftsList = el("div", { className: "wide" });
 const predictionsList = el("div", { className: "game-history" });
 const passwordState = el("p", { className: "hint" });
+const calendar = new CalendarSection(ROOT);
 let shown = "";
 
 /** `force`: redraw even while the cursor is in a list (after an action there). */
@@ -111,6 +113,7 @@ document.querySelector("#app")!.replaceChildren(
     ),
     el("p", { className: "hint" }, "Works with the PC on or off. A running PC takes over changes within about 30 seconds."),
     status,
+    calendar.element,
     el("section", {}, el("h2", {}, "Users"), usersList, usersStatus),
     el("section", {}, el("h2", {}, "Viewer password"), passwordForm()),
     el("section", {}, el("h2", {}, "Gifts"), giftsList),
@@ -124,6 +127,9 @@ document.querySelector("#app")!.replaceChildren(
   ),
 );
 load();
+calendar.load();
 setInterval(() => {
-  if (!document.hidden) load();
+  if (document.hidden) return;
+  load();
+  calendar.load();
 }, REFRESH_MS);

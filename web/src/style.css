@@ -70,6 +70,9 @@ button.danger:hover {
 input[type="password"],
 input[type="text"],
 input[type="number"],
+input[type="date"],
+input[type="time"],
+input[type="datetime-local"],
 select {
   background: var(--bg);
   border: 1px solid var(--border);
@@ -676,7 +679,9 @@ a.button:hover {
 
 .watermark {
   display: grid;
-  place-items: center;
+  place-items: safe center;
+  align-content: safe center;
+  overflow-y: auto;
   height: 100%;
   color: var(--muted);
   text-align: center;
@@ -1460,4 +1465,411 @@ a.button:hover {
   text-align: center;
   max-width: 32rem;
   padding: 1rem;
+}
+
+/* ---------- Calendar ---------- */
+
+/* Whole weeks where there is room, else a strip of days and the chosen one. */
+.calendar {
+  container-type: inline-size;
+  text-align: left;
+  color: var(--text);
+}
+
+.friend-calendar {
+  width: min(1100px, 100%);
+}
+
+/* The message above it stays clear of the bar. */
+.watermark:has(.friend-calendar) {
+  padding-top: calc(var(--dv-tabs-and-actions-container-height, 35px) + 60px);
+}
+
+.cal-week h3 {
+  margin: 16px 0 8px;
+  font-size: 1em;
+}
+
+.cal-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cal-day {
+  min-height: 90px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cal-day.past {
+  opacity: 0.55;
+}
+
+.cal-day.today {
+  border-color: var(--accent);
+}
+
+/* The picker's days look the same. */
+.cal-day.free,
+.cal-picker-days button.free {
+  background: repeating-linear-gradient(135deg, var(--panel) 0 6px, var(--panel-2) 6px 12px);
+}
+
+.cal-day h4 {
+  margin: 0;
+  font-size: 0.9em;
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.cal-day h4 small {
+  color: var(--accent);
+}
+
+.cal-day p {
+  margin: 0;
+}
+
+.cal-free {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.cal-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  background: var(--panel-2);
+  text-align: left;
+  font-size: 0.8em;
+  overflow-wrap: break-word;
+  hyphens: auto;
+}
+
+.cal-item.own {
+  border-left-color: #00aff0;
+}
+
+.cal-item.past,
+.cal-item.off {
+  opacity: 0.6;
+}
+
+.cal-item.off strong {
+  text-decoration: line-through;
+}
+
+.cal-item strong {
+  font-weight: 600;
+  min-width: 0;
+}
+
+.cal-item time,
+.cal-item small {
+  color: var(--muted);
+}
+
+.cal-item .cal-status {
+  color: #c9a227;
+}
+
+button.cal-open:hover {
+  background: var(--border);
+}
+
+.cal-strip,
+.cal-long,
+.cal-none {
+  display: none;
+}
+
+@container (max-width: 639px) {
+  .cal-strip {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 4px;
+    margin-bottom: 10px;
+  }
+
+  .cal-pick {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 5px 0;
+    line-height: 1.25;
+  }
+
+  .cal-pick small {
+    color: var(--muted);
+  }
+
+  .cal-pick.past {
+    opacity: 0.5;
+  }
+
+  .cal-pick.free {
+    text-decoration: line-through;
+  }
+
+  .cal-pick.today {
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .cal-pick.selected {
+    border-color: var(--accent);
+    background: var(--border);
+  }
+
+  .cal-week h3,
+  .cal-short,
+  .cal-day:not(.selected) {
+    display: none;
+  }
+
+  .cal-days {
+    display: block;
+  }
+
+  .cal-day {
+    padding: 10px;
+  }
+
+  .cal-day h4,
+  .cal-item {
+    font-size: 1em;
+  }
+
+  .cal-long,
+  .cal-none {
+    display: initial;
+  }
+}
+
+.cal-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+
+.cal-dot.some {
+  background: var(--accent);
+}
+
+/* Phil's controls */
+
+.cal-section .row {
+  flex-wrap: wrap;
+}
+
+.cal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cal-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  align-items: baseline;
+  text-align: left;
+}
+
+.cal-dialog {
+  color: inherit;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+}
+
+.cal-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.cal-dialog:not([open]) {
+  display: none;
+}
+
+.cal-dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cal-dialog .row {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.cal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+
+.cal-field[hidden] {
+  display: none;
+}
+
+.cal-field > span {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.cal-check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.cal-teams {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.cal-picker {
+  max-width: 460px;
+}
+
+.cal-picker-head {
+  justify-content: space-between;
+}
+
+.cal-picker-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  margin: 8px 0;
+  text-align: center;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+.cal-picker-days button {
+  padding: 8px 0;
+  font-size: 0.9em;
+}
+
+.cal-picker-days button.free {
+  color: #c9a227;
+  border-color: #c9a227;
+}
+
+.cal-picker-days button.chosen {
+  outline: 2px solid var(--accent);
+}
+
+.cal-league {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.cal-league .error {
+  min-height: 0;
+}
+
+.cal-section form,
+.cal-key {
+  margin-top: 10px;
+}
+
+.cal-section .row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cal-section > .error:empty {
+  display: none;
+}
+
+.cal-section > .row,
+.cal-league + .row {
+  margin-top: 12px;
+}
+
+.cal-key summary {
+  cursor: pointer;
+}
+
+/* Beside the streams on the viewer page; they get smaller, not covered. */
+.calendar-panel {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: var(--calendar-width);
+  overflow-y: auto;
+  padding: 12px;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+}
+
+.calendar-panel[hidden] {
+  display: none;
+}
+
+.calendar-panel > .row {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.calendar-panel h2 {
+  margin: 0;
+  font-size: 1.1em;
+}
+
+.viewer {
+  --calendar-width: 360px;
+}
+
+.viewer.with-calendar .dock {
+  right: var(--calendar-width);
+}
+
+.viewer.with-calendar .toolbar.overlay {
+  left: calc((100% - var(--calendar-width)) / 2);
+}
+
+@media (max-width: 900px) {
+  .calendar-panel {
+    inset: auto 0 0;
+    width: auto;
+    height: 45%;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .viewer.with-calendar .dock {
+    right: 0;
+    bottom: 45%;
+  }
+
+  .viewer.with-calendar .toolbar.overlay {
+    left: 50%;
+  }
+}
+
+.viewer.offline .offline-message {
+  max-width: 1100px;
+  width: 100%;
+  padding-top: 72px;
 }

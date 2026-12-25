@@ -10,6 +10,7 @@ import {
   type IWatermarkRenderer,
 } from "dockview-core";
 import "./generated/dockview.css";
+import { FriendCalendar } from "./calendar";
 import { GameUi, placeMenu, type AccountView, type PredictionView } from "./game";
 import { showLogin as loginForm, showPasswordLink } from "./login";
 import { Stats } from "./stats";
@@ -88,6 +89,7 @@ async function main() {
  * the PC is back (then the page reloads into the normal viewer). */
 class OfflineView {
   game = new GameUi(true);
+  private calendar = new FriendCalendar();
   private timer?: number;
 
   constructor(private wrappedButton = false) {}
@@ -114,8 +116,10 @@ class OfflineView {
       { className: "offline-message" },
       el("h2", {}, "Phil's PC is off – no stream right now."),
       el("p", { className: "hint" }, "Your account, gifts and Wrapped still work. This page switches to the stream when Phil is back."),
+      this.calendar.element,
     );
     app.replaceChildren(el("div", { className: "viewer offline" }, toolbar, message, this.game.overlay, this.game.toasts));
+    this.calendar.tick();
     this.refresh();
     this.timer = window.setInterval(() => this.refresh(), 30_000);
   }
@@ -230,6 +234,10 @@ class Viewer {
   stats?: Stats;
   /** Account, points and predictions. */
   game = new GameUi();
+  /** In the empty dock, or beside the streams when opened from the bar. */
+  calendar = new FriendCalendar();
+  calendarPanel = el("aside", { className: "calendar-panel", hidden: true });
+  calendarButton = el("button", { title: "What Phil streams this week and next week" }, "Calendar");
 
   start() {
     const dock = el("div", { className: "dock" });
@@ -260,6 +268,14 @@ class Viewer {
     const wrapped = this.wrappedButton
       ? [el("a", { className: "button", href: "/wrapped", target: "_blank", title: "Phil's year in numbers" }, "Wrapped")]
       : [];
+    this.calendarButton.addEventListener("click", () => this.openCalendar(!!this.calendarPanel.hidden));
+    const closeCalendar = el("button", { title: "Close the calendar" }, "✕");
+    closeCalendar.addEventListener("click", () => {
+      this.openCalendar(false);
+      this.calendarButton.focus();
+    });
+    this.calendarPanel.setAttribute("aria-label", "Calendar");
+    this.calendarPanel.append(el("div", { className: "row" }, el("h2", {}, "Calendar"), closeCalendar));
     const toolbar = el(
       "div",
       { className: "toolbar overlay" },
@@ -271,6 +287,7 @@ class Viewer {
         el("summary", {}, "Streams ▾"),
         el("div", { className: "menu-body" }, this.streamsMenu),
       ),
+      this.calendarButton,
       this.game.menu,
       statsButton,
       ...wrapped,
@@ -280,6 +297,7 @@ class Viewer {
       "div",
       { className: "viewer" },
       dock,
+      this.calendarPanel,
       toolbar,
       stats.element,
       this.game.overlay,
@@ -571,8 +589,34 @@ class Viewer {
   afterPanelsChanged() {
     this.sendSubscribe();
     this.renderStreamsMenu();
+    this.showWatermarks();
+  }
+
+  /** The message in the empty dock, with the calendar while nothing streams. */
+  showWatermarks() {
     const text = this.watermarkText();
-    for (const watermark of this.watermarks) watermark.textContent = text;
+    const [first] = this.watermarks;
+    const idle = this.streams.size === 0;
+    this.calendarButton.hidden = idle;
+    if (idle) this.openCalendar(false);
+    for (const watermark of this.watermarks) {
+      const calendar = idle && watermark === first ? [this.calendar.element] : [];
+      const message = watermark.querySelector("p");
+      if (message?.textContent === text && watermark.childElementCount === 1 + calendar.length) continue;
+      watermark.replaceChildren(el("p", {}, text), ...calendar);
+    }
+    if (!idle && !this.calendarPanel.hidden) this.openCalendar(true);
+    this.calendar.tick();
+  }
+
+  /** Beside the streams: they get smaller instead of being covered. */
+  openCalendar(open: boolean) {
+    this.calendarPanel.hidden = !open;
+    this.root.classList.toggle("with-calendar", open);
+    this.calendarButton.setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    this.calendarPanel.append(this.calendar.element);
+    this.calendar.tick();
   }
 
   /** Why the dock is empty. */
@@ -964,7 +1008,7 @@ class Watermark implements IWatermarkRenderer {
   readonly element = el("div", { className: "watermark" });
   constructor(private viewer: Viewer) {
     viewer.watermarks.add(this.element);
-    this.element.textContent = viewer.watermarkText();
+    viewer.showWatermarks();
   }
   init() {}
   dispose() {

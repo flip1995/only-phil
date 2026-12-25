@@ -6,6 +6,7 @@
     "prepare-css": "node scripts/extract-dockview-css.mjs",
     "dev": "npm run prepare-css && vite",
     "build": "npm run prepare-css && tsc --noEmit && vite build",
+    "test": "node --test test/*.test.ts",
     "typecheck": "npm run prepare-css && tsc --noEmit"
   },
   "devDependencies": {

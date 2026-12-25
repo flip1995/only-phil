@@ -1,5 +1,8 @@
+import { CalendarSection } from "./calendar-admin";
 import { loadGame, predictionsSection, renderGame, usersSection } from "./dashboard-game";
 import "./style.css";
+
+const calendar = new CalendarSection("/api");
 
 type SourceSpec = { kind: string; [key: string]: unknown };
 type Source = { spec: SourceSpec; title: string };
@@ -229,6 +232,7 @@ function render() {
         audioHint,
       ),
       predictionsSection,
+      calendar.element,
       usersSection,
       profileSection,
       el("section", {}, el("h2", {}, "Viewer password"), passwordForm, passwordStatus),
@@ -1412,6 +1416,10 @@ loadSettings().then(loadNetwork);
 setInterval(loadStreams, 5000);
 loadGame();
 setInterval(loadGame, 5000);
+calendar.load();
+setInterval(() => {
+  if (!document.hidden) calendar.load();
+}, 30_000);
 setInterval(loadNetwork, 3000);
 
 // ---------- Wrapped ----------
@@ -1524,6 +1532,7 @@ async function loadHosting(keepLog: Element[] = []) {
     }
     loadStatus().catch(() => undefined);
     loadWrapped().catch(() => undefined);
+    calendar.load();
     await loadHosting(lines);
   };
   const intro = el(

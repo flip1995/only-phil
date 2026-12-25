@@ -1,0 +1,155 @@
+// The stream calendar as everybody sees it: this week and next week, whole
+// weeks where there is room, else one day at a time. The viewer page shows
+// it as it is (`FriendCalendar`); calendar-admin.ts adds Phil's controls.
+import { type CalendarData, dayAt, type Game, type Item, itemsByDay, twoWeeks } from "./calendar-days";
+import { el } from "./game-lists";
+
+const REFRESH_MS = 5 * 60_000;
+/** A stream that began this long ago is over, as far as the calendar knows. */
+const OVER_MS = 3 * 3600_000;
+
+/** A day (YYYY-MM-DD) in words. */
+export const dayText = (day: string, options: Intl.DateTimeFormatOptions) =>
+  new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { ...options, timeZone: "UTC" });
+
+export const timeText = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+export class WeekView<G extends Game = Game> {
+  readonly element = el("div", { className: "calendar" });
+  /** The day shown where there is only room for one. */
+  private selected = "";
+
+  /** `dress`: Phil's additions to an entry (else it is just text). */
+  constructor(private dress?: (item: Item<G>, node: HTMLElement) => HTMLElement) {}
+
+  show(data: CalendarData<G>) {
+    const now = Date.now();
+    const today = dayAt(now);
+    const days = twoWeeks(now);
+    const items = itemsByDay(data, now);
+    const free = new Set(data.free_days);
+    if (!days.includes(this.selected) || this.selected < today) this.selected = today;
+
+    const strip = el(
+      "div",
+      { className: "cal-strip" },
+      ...days.map((day) => {
+        const count = items.get(day)!.length;
+        const button = el(
+          "button",
+          { type: "button", className: this.classes("cal-pick", day, today, free) },
+          el("small", {}, dayText(day, { weekday: "short" })),
+          dayText(day, { day: "numeric" }),
+          el("span", { className: `cal-dot${count ? " some" : ""}` }),
+        );
+        button.dataset.day = day;
+        button.setAttribute(
+          "aria-label",
+          `${dayText(day, { weekday: "long", day: "numeric", month: "long" })}, ${free.has(day) ? "stream-free, " : ""}${count} planned`,
+        );
+        button.setAttribute("aria-pressed", String(day === this.selected));
+        button.addEventListener("click", () => this.select(day));
+        return button;
+      }),
+    );
+    const week = (title: string, first: number) =>
+      el(
+        "div",
+        { className: "cal-week" },
+        el("h3", {}, title),
+        el(
+          "div",
+          { className: "cal-days" },
+          ...days.slice(first, first + 7).map((day) => {
+            const list = items.get(day)!;
+            const cell = el(
+              "div",
+              { className: this.classes("cal-day", day, today, free) },
+              el(
+                "h4",
+                {},
+                el("span", { className: "cal-short" }, dayText(day, { weekday: "short", day: "numeric" })),
+                el("span", { className: "cal-long" }, dayText(day, { weekday: "long", day: "numeric", month: "long" })),
+                ...(day === today ? [el("small", {}, "Today")] : []),
+              ),
+              ...(free.has(day) ? [el("p", { className: "cal-free" }, "Stream-free")] : []),
+              ...list.map((item) => this.item(item, now)),
+              ...(list.length || free.has(day) ? [] : [el("p", { className: "hint cal-none" }, "Nothing planned.")]),
+            );
+            cell.dataset.day = day;
+            return cell;
+          }),
+        ),
+      );
+    // Redrawing must not take the keyboard's place away.
+    const focused = strip.ownerDocument.activeElement;
+    const focusedDay = this.element.contains(focused) && focused?.classList.contains("cal-pick") ? (focused as HTMLElement).dataset.day : undefined;
+    this.element.replaceChildren(strip, week("This week", 0), week("Next week", 7));
+    if (focusedDay) strip.querySelector<HTMLElement>(`[data-day="${focusedDay}"]`)?.focus();
+    this.select(this.selected);
+  }
+
+  private classes(name: string, day: string, today: string, free: Set<string>): string {
+    return [name, day < today && "past", day === today && "today", free.has(day) && "free"].filter(Boolean).join(" ");
+  }
+
+  private select(day: string) {
+    this.selected = day;
+    for (const node of this.element.querySelectorAll<HTMLElement>("[data-day]")) {
+      const chosen = node.dataset.day === day;
+      node.classList.toggle("selected", chosen);
+      if (node.classList.contains("cal-pick")) node.setAttribute("aria-pressed", String(chosen));
+    }
+  }
+
+  private item(item: Item<G>, now: number): HTMLElement {
+    const { game, entry, at } = item;
+    const detail = game?.league ?? entry?.note;
+    const node = el(
+      "div",
+      { className: `cal-item${entry ? " own" : ""}${at !== null && at < now - OVER_MS ? " past" : ""}` },
+      el("time", {}, at === null ? "time open" : timeText(at)),
+      el("strong", {}, item.title),
+      ...(detail ? [el("small", {}, detail)] : []),
+      ...(game?.status ? [el("small", { className: "cal-status" }, game.status)] : []),
+    );
+    if (game?.status) node.classList.add("off");
+    return this.dress ? this.dress(item, node) : node;
+  }
+}
+
+/** The calendar on the viewer page; keeps itself up to date while it is shown. */
+export class FriendCalendar {
+  private view = new WeekView();
+  private problem = el("p", { className: "hint" });
+  readonly element = el("div", { className: "friend-calendar" }, this.view.element, this.problem);
+  private data?: CalendarData;
+  private loaded = 0;
+
+  constructor() {
+    setInterval(() => this.tick(), 60_000);
+  }
+
+  /** Call after showing it somewhere. */
+  tick() {
+    if (!this.element.isConnected || document.hidden) return;
+    if (Date.now() - this.loaded >= REFRESH_MS) this.load();
+    else if (this.data) this.view.show(this.data);
+  }
+
+  private async load() {
+    this.loaded = Date.now();
+    try {
+      const response = await fetch("/api/calendar");
+      if (!response.ok) throw new Error(String(response.status));
+      this.data = (await response.json()) as CalendarData;
+      this.problem.textContent = "";
+      this.view.show(this.data);
+    } catch {
+      // Again in a minute.
+      this.loaded = Date.now() - REFRESH_MS + 60_000;
+      if (!this.data) this.problem.textContent = "The calendar isn't available right now.";
+    }
+  }
+}
+
