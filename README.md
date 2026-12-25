@@ -332,14 +332,15 @@ Under **Calendar** in the control panel (and on the
 - **Leagues** (needs [hosting](#optional-hosting-on-cloudflare-pc-can-be-off)):
   find the league on thesportsdb.com, paste its address, and pick the teams you
   stream, or **All teams**. With all teams, games at the same time become one
-  entry, the conference; teams you pick as well keep their own entries. The games are looked up every night between
-  3 and 4 (UTC), with your PC on or off, or with **Update now**. Click a game to
-  hide it or change its title or time; updates keep your changes.
+  entry, the conference; teams you pick as well keep their own entries. The
+  games are looked up every night between 3 and 4 (UTC), with your PC on or off,
+  or with **Update** (one league) and **Update all**. Click a game to hide it or
+  change its title or time; updates keep your changes.
 
 You can add up to 12 leagues. TheSportsDB's free access allows only a few
-requests a minute, so **Update now** may pause for a minute or two, even within a league;
-**Retry now** tries right away. Leagues without match days there (mostly those
-with games every day) show at most 3 games per day.
+requests a minute, so an update may pause for a minute or two, even within a
+league; **Retry now** tries right away. Leagues without match days there (mostly
+those with games every day) show at most 3 games per day.
 
 ### Optional: hosting on Cloudflare (PC can be off)
 
@@ -483,7 +484,7 @@ right now", and the page reloads by itself every 30 seconds.
 | only-phil shows "couldn't start" | The message names the problem and the settings file. A damaged settings file is renamed to `settings.toml.broken`, and only-phil starts with default settings. |
 | "Too many attempts, try again in …" on the login page | Someone entered a wrong password 5 times. Wait the time shown, then use the right password. |
 | `/admin` says "Not logged in with Cloudflare Access" | Access doesn't cover the page, or the team name or AUD tag in D1 is another one. Check steps 2, 4 and 5 of the [admin page](#optional-admin-page-on-the-web). |
-| A league says "The last update failed" | It keeps the games it had, and the next night tries again. With "too many requests", wait a few minutes before **Update now**. |
+| A league says "The last update failed" | It keeps the games it had, and the next night tries again. With "too many requests", wait two minutes, then click the league's **Update**. |
 | The calendar's games don't update at night | In Cloudflare, open the Worker `only-phil` → **Settings** → **Trigger Events**: there should be a Cron Trigger `*/3 3 * * *`. **Update the site Worker** under **Hosting** sets it again and says why if it can't. |
 | **Hosting** says it can't reach D1 | Check your internet. only-phil keeps the changes and sends them once D1 answers. If it says the token lacks permissions, create a new token with the four permissions above and set up hosting again. |
 

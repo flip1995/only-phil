@@ -287,7 +287,7 @@ CPU time per run. So each nightly run (every 3 minutes for an hour) updates one
 league: the one waiting longest, then failed ones again. 20 runs for at most 12
 leagues leave room for that.
 
-**The PC's "Update now".** The control panel can't log in to Access, so it uses
+**The PC's "Update".** The control panel can't log in to Access, so it uses
 `POST /api/calendar/run`, which the Worker answers itself. The PC first stores
 the hash of a random one-time ticket in D1 (`calendar_tickets`) and sends the
 ticket along; the Worker deletes the row, which works once and for 5 minutes.

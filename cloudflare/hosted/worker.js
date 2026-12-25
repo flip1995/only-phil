@@ -816,7 +816,7 @@ async function setViewerPassword(db, body) {
 // ---------- Calendar ----------
 //
 // Games come from TheSportsDB (free v1 API). Only this Worker asks it: at
-// night (`scheduled`), and when Phil clicks "Update now" on the admin page or
+// night (`scheduled`), and when Phil clicks "Update" on the admin page or
 // in the control panel. The PC changes everything else by itself, with the
 // same rules (src/calendar.rs).
 
@@ -1460,7 +1460,7 @@ async function syncLeague(db, site, id, waits = 0) {
   return { games: games.length };
 }
 
-/** "Update now" for one league. After "too many requests" the page counts down and asks again. */
+/** "Update" for one league. After "too many requests" the page counts down and asks again. */
 async function syncNow(db, site, id, ctx) {
   const work = syncLeague(db, site, id);
   // Finish even if the page is closed meanwhile.

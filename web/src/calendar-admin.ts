@@ -380,7 +380,7 @@ export class CalendarSection {
       this.shown = "";
       return;
     }
-    const update = button("Update now", { disabled: this.updating || !data.leagues.length });
+    const update = button("Update all", { disabled: this.updating || !data.leagues.length });
     update.addEventListener("click", () => this.update(data.leagues));
     this.progress.setAttribute("role", "status");
     const keyOpen = !!this.leagues.querySelector(".cal-key[open]");
@@ -397,8 +397,8 @@ export class CalendarSection {
   private leagueRow(l: League): HTMLElement {
     const teams = button("Teams");
     teams.addEventListener("click", () => this.pickTeams(l));
-    const retry = button("Retry", { disabled: this.updating });
-    retry.addEventListener("click", () => this.update([l]));
+    const update = button("Update", { disabled: this.updating });
+    update.addEventListener("click", () => this.update([l]));
     const remove = button("Remove", { className: "danger" });
     remove.addEventListener("click", () => {
       if (confirm(`Remove ${l.name} and its games from the calendar?`)) this.act("DELETE", `/leagues/${l.id}`);
@@ -415,7 +415,7 @@ export class CalendarSection {
         el("div", { className: "hint" }, `${l.synced ? `Last update: ${when(l.synced)}` : "Not updated yet"}${this.current === l.id ? " · updating…" : ""}`),
         ...(l.error && this.current !== l.id ? [el("div", { className: "error" }, `The last update failed: ${l.error}`)] : []),
       ),
-      el("div", { className: "row" }, ...(l.error && this.current !== l.id ? [retry] : []), teams, remove),
+      el("div", { className: "row" }, update, teams, remove),
     );
   }
 
@@ -611,7 +611,7 @@ export class CalendarSection {
     }
   }
 
-  /** "Update now": one league after another, so each stays within the limits. */
+  /** "Update": one league after another, so each stays within the limits. */
   private async update(leagues: League[]) {
     if (this.updating || !leagues.length) return;
     this.updating = true;

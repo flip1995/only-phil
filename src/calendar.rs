@@ -1,7 +1,7 @@
 //! The stream calendar: what Phil streams this week and next week.
 //!
 //! Games come from TheSportsDB. Only the hosted-mode Worker asks it (nightly
-//! and with "Update now"), so leagues need hosting; the PC and the Worker
+//! and with "Update"), so leagues need hosting; the PC and the Worker
 //! both change everything else in the database, with the same rules
 //! (`cloudflare/hosted/test-vectors.json`). The pages turn it into days in
 //! the visitor's time zone (`web/src/calendar.ts`).
