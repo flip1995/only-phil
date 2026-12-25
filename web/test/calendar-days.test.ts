@@ -69,7 +69,6 @@ test("games of a whole league at the same time are one conference", () => {
   ]);
   const items = itemsByDay({ entries: [], games, free_days: [] }, at(now), BERLIN).get("2027-01-09")!;
   assert.deepEqual(items.find((i) => i.games)!.games!.map((g) => g.id), ["a", "b"]);
-  assert.deepEqual(shown({ games, free_days: ["2027-01-09", "2027-01-10"] }, now), []);
 });
 
 test("repeats keep their local time and end", () => {
@@ -113,6 +112,8 @@ test("games, open times and stream-free days", () => {
     "2027-03-24: b@2027-03-24T18:00",
     "2027-03-24: open@open",
     "2027-03-25: late@2027-03-24T23:30",
+    "2027-03-26: free@2027-03-26T18:00",
     "2027-03-26: Own@2027-03-26T19:00",
+    "2027-03-26: free open@open",
   ]);
 });

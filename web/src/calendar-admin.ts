@@ -760,8 +760,8 @@ class FreeDays {
       this.anchor && this.pointer === "touch"
         ? "Now tap the last day (the same one again for a single day)."
         : matchMedia("(pointer: coarse)").matches
-          ? "Tap the first day, then the last. Games on these days don't show; your own entries do."
-          : "Click a day, or drag over several. Games on these days don't show; your own entries do.";
+          ? "Tap the first day, then the last. The calendar marks these days; games and entries still show."
+          : "Click a day, or drag over several. The calendar marks these days; games and entries still show.";
   }
 
   private begin(day: string) {

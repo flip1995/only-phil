@@ -115,8 +115,8 @@ export function twoWeeks(now: number, zone = localZone()): string[] {
   return daysBetween(monday, addDays(monday, 13));
 }
 
-/** What shows on each of the two weeks' days: games not on stream-free days,
- * Phil's own entries always; by time, open times last. */
+/** What shows on each of the two weeks' days: by time, open times last.
+ * Stream-free days keep their games and entries; they only look different. */
 export function itemsByDay<G extends Game>(data: CalendarData<G>, now: number, zone = localZone()): Map<string, Item<G>[]> {
   const days = twoWeeks(now, zone);
   const last = addDays(dayAt(now, zone), DAYS_AHEAD);
@@ -124,12 +124,10 @@ export function itemsByDay<G extends Game>(data: CalendarData<G>, now: number, z
   const add = (day: string, item: Item<G>) => {
     if (day <= last) items.get(day)?.push(item);
   };
-  const free = new Set(data.free_days);
   const conferences = new Map<string, Item<G> & { games: G[]; day: string }>();
   for (const game of data.games) {
     const at = game.day ? null : game.start * 1000;
     const day = at === null ? game.day : dayAt(at, zone);
-    if (free.has(day)) continue;
     if (!game.conference) {
       add(day, { title: game.title, at, game });
       continue;

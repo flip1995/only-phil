@@ -327,7 +327,8 @@ Under **Calendar** in the control panel (and on the
 - **+ Entry** adds your own: title, day, time, an optional note, and if you like
   every day or every week. Click an entry to change or delete it.
 - **Stream-free days:** click a day, or drag over several (on a phone: tap the
-  first, then the last). Games on these days don't show, your own entries do.
+  first, then the last). The calendar marks these days as stream-free; games
+  and entries still show.
 - **Leagues** (needs [hosting](#optional-hosting-on-cloudflare-pc-can-be-off)):
   find the league on thesportsdb.com, paste its address, and pick the teams you
   stream, or **All teams**. With all teams, games at the same time become one

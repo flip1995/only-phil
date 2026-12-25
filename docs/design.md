@@ -248,8 +248,8 @@ hidden games.
 The browser works out the days, in the visitor's time zone: Monday to Sunday,
 entries up to 7 days ahead, past ones until their week ends. Own entries are
 stored as local day and time plus IANA time zone, so a weekly entry keeps its
-time when clocks change. Stream-free days are plain dates; games on them are
-left out.
+time when clocks change. Stream-free days are plain dates; they only mark
+the day, its games and entries still show.
 
 Calendar changes on the PC go to the database at once instead of into the
 queue, so the page shows what is really stored. Hosted, the PC keeps the
