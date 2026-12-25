@@ -25,7 +25,7 @@ const script = readFileSync(new URL("worker.js", dir), "utf8")
   .replace("const ASSETS = {};", `const ASSETS = ${JSON.stringify(assets)};`)
   // No waiting between requests to the pretend TheSportsDB.
   .replace("const PACE_MS = 500;", "const PACE_MS = 0;")
-  .replace("const NIGHT_WAIT_MS = 65000;", "const NIGHT_WAIT_MS = 0;")
+  .replace("const NIGHT_SECOND_MS = 1000;", "const NIGHT_SECOND_MS = 0;")
   .replace("const FETCH_TIMEOUT_MS = 10000;", "const FETCH_TIMEOUT_MS = 300;");
 const SITE = "https://stream.example.com";
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");

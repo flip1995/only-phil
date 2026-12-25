@@ -278,7 +278,7 @@ of every name, so it matches every game).
 **Limits.** The free key was cut off after about 10 requests in a minute; an
 update usually needs 8 or 9 and at most 13. The Worker doesn't wait beforehand:
 when TheSportsDB refuses, it keeps the answers it has for 5 minutes, the page
-counts down a minute and the next try goes on from there. The nightly run waits
+counts down (TheSportsDB asks for up to two minutes) and the next try goes on from there. The nightly run waits
 by itself, once. Cloudflare's free plan allows 50 requests and 10 ms of CPU
 time per run. So each nightly run (every 3 minutes for an hour) updates one
 league: the one waiting longest, then failed ones again. 20 runs for at most 12

@@ -832,8 +832,8 @@ const FETCH_TIMEOUT_MS = 10000;
 const MAX_RESPONSE = 1000000;
 /** After "too many requests", wait this long if the answer doesn't say (seconds). */
 const BUSY_SECS = 60;
-/** The nightly update waits by itself, once per run. */
-const NIGHT_WAIT_MS = 65000;
+/** A second of the nightly update's own waiting, once per run (tests shorten it). */
+const NIGHT_SECOND_MS = 1000;
 const DAY_SECS = 24 * 3600;
 /** Today and the 6 days after it. */
 const SYNC_DAYS = 7;
@@ -1212,12 +1212,13 @@ function sportsDb(site, waits = 0) {
       throw new SportsDbError("TheSportsDB doesn't answer.");
     }
     if (response.status === 429) {
+      const said = Number(response.headers.get("retry-after"));
+      const secs = said > 0 ? Math.min(600, Math.ceil(said) + 1) : BUSY_SECS;
       if (waits-- > 0) {
-        await new Promise((done) => setTimeout(done, NIGHT_WAIT_MS));
+        await new Promise((done) => setTimeout(done, secs * NIGHT_SECOND_MS));
         return ask(path);
       }
-      const said = Number(response.headers.get("retry-after"));
-      throw new SportsDbError("TheSportsDB gets too many requests right now.", said > 0 ? Math.min(600, Math.ceil(said) + 1) : BUSY_SECS);
+      throw new SportsDbError("TheSportsDB gets too many requests right now.", secs);
     }
     if (response.status !== 200) {
       throw new SportsDbError(`TheSportsDB answered with an error (HTTP ${response.status})${own ? "; check your API key" : ""}.`);

@@ -573,6 +573,7 @@ export class CalendarSection {
    * countdown with a button to try right away.
    */
   private async patiently<T>(work: () => Promise<T>, show: (countdown: Node) => void = () => undefined, wanted = () => true): Promise<T> {
+    let refused = "TheSportsDB allows only a few requests a minute.";
     for (let tries = 0; ; ) {
       try {
         return await work();
@@ -591,13 +592,16 @@ export class CalendarSection {
           }),
         );
         for (let s = e.retryAfter; s > 0 && !clicked; s--) {
-          text.textContent = `TheSportsDB allows only a few requests a minute. Going on in ${s} s…`;
+          text.textContent = `${refused} Going on in ${s} s…`;
           await Promise.race([click, new Promise((done) => setTimeout(done, 1000))]);
           if (!wanted()) throw e;
         }
-        // Tries by hand don't count.
-        if (!clicked) tries++;
         now.disabled = true;
+        // Tries by hand don't count. A refusal comes back at once, so make
+        // sure that both the try and its result can be seen.
+        if (clicked) await new Promise((done) => setTimeout(done, 600));
+        else tries++;
+        refused = `Tried at ${new Date().toLocaleTimeString("de-DE")}: TheSportsDB still refuses.`;
       }
     }
   }
