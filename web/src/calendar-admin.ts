@@ -409,9 +409,9 @@ export class CalendarSection {
         el("small", { className: "hint" }, ` ${l.sport}`),
         el("div", { className: "hint" }, l.teams.length ? l.teams.map((t) => t || "All teams").join(", ") : "All teams"),
         el("div", { className: "hint" }, l.synced ? `Last update: ${when(l.synced)}` : "Not updated yet"),
-        ...(l.error ? [el("div", { className: "error cal-wait" }, `The last update failed: ${l.error}`, retry)] : []),
+        ...(l.error ? [el("div", { className: "error" }, `The last update failed: ${l.error}`)] : []),
       ),
-      el("div", { className: "row" }, teams, remove),
+      el("div", { className: "row" }, ...(l.error ? [retry] : []), teams, remove),
     );
   }
 

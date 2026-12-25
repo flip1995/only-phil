@@ -1822,6 +1822,16 @@ button.cal-open:hover {
   border-bottom: 1px solid var(--border);
 }
 
+/* The text wraps beside the buttons; only on phones they go below it. */
+.cal-league > :first-child {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.cal-league > .row {
+  flex: none;
+}
+
 .cal-league .error {
   min-height: 0;
 }
