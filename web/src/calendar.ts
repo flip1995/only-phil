@@ -2,6 +2,7 @@
 // weeks where there is room, else one day at a time. The viewer page shows
 // it as it is (`FriendCalendar`); calendar-admin.ts adds Phil's controls.
 import { type CalendarData, dayAt, type Game, type Item, itemsByDay, twoWeeks } from "./calendar-days";
+import { timeText } from "./dates";
 import { el } from "./game-lists";
 
 const REFRESH_MS = 5 * 60_000;
@@ -11,8 +12,6 @@ const OVER_MS = 3 * 3600_000;
 /** A day (YYYY-MM-DD) in words. */
 export const dayText = (day: string, options: Intl.DateTimeFormatOptions) =>
   new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { ...options, timeZone: "UTC" });
-
-export const timeText = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 export class WeekView<G extends Game = Game> {
   readonly element = el("div", { className: "calendar" });

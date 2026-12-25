@@ -1,4 +1,5 @@
 import { CalendarSection } from "./calendar-admin";
+import { dateTimeText } from "./dates";
 import { loadGame, predictionsSection, renderGame, usersSection } from "./dashboard-game";
 import "./style.css";
 
@@ -263,7 +264,7 @@ const ago = (unix: number | null) => {
   const s = Math.max(0, Math.round(Date.now() / 1000 - unix));
   if (s < 60) return `${s} s ago`;
   if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  return new Date(unix * 1000).toLocaleString();
+  return dateTimeText(unix * 1000);
 };
 const gb = (bytes: number | null) => (bytes === null ? "?" : (bytes / 1e9).toFixed(2));
 

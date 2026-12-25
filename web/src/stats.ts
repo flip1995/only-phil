@@ -804,7 +804,7 @@ function kbpsText(kbps?: number): string {
 }
 
 function clock(t: number): string {
-  return new Date(t).toLocaleTimeString([], { hour12: false });
+  return new Date(t).toLocaleTimeString("en-GB");
 }
 
 type NetworkInformation = EventTarget & { type?: string; effectiveType?: string; downlink?: number; rtt?: number };

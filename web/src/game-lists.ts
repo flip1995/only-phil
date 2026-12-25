@@ -1,6 +1,8 @@
 // Lists of friends' accounts, predictions and gifts, for the control panel
 // (dashboard-game.ts) and the online admin page (admin.ts).
 
+import { dateTimeText } from "./dates";
+
 export type Bet = { user: string; answer: number; amount: number };
 export type Prediction = {
   id: number;
@@ -62,7 +64,7 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
 }
 
 export const stars = (n: number) => `${n.toLocaleString("en-US")}\u00a0★`;
-export const when = (unix: number | null) => (unix ? new Date(unix * 1000).toLocaleString() : "");
+export const when = (unix: number | null) => (unix ? dateTimeText(unix * 1000) : "");
 export const STATE_TEXT: Record<Prediction["state"], string> = {
   open: "open",
   locked: "betting closed",
@@ -287,7 +289,7 @@ function userRow(u: User, { root, done }: UserActions): HTMLElement {
       u.username,
       ...(u.has_password === false ? [el("small", { className: "hint" }, " (no password yet)")] : []),
       u.opted_out ? el("small", { className: "hint" }, " (predictions hidden)") : "",
-      ...(u.has_password === undefined ? [] : [el("div", { className: "hint" }, `since ${new Date(u.created * 1000).toLocaleDateString()}`)]),
+      ...(u.has_password === undefined ? [] : [el("div", { className: "hint" }, `since ${dateTimeText(u.created * 1000).split(",")[0]}`)]),
     ),
     el("td", {}, stars(u.points)),
     el("td", {}, mayAsk),

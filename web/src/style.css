@@ -70,9 +70,6 @@ button.danger:hover {
 input[type="password"],
 input[type="text"],
 input[type="number"],
-input[type="date"],
-input[type="time"],
-input[type="datetime-local"],
 select {
   background: var(--bg);
   border: 1px solid var(--border);
@@ -1727,6 +1724,30 @@ button.cal-open:hover {
 .cal-field > span {
   color: var(--muted);
   font-size: 0.9em;
+}
+
+.cal-date {
+  position: relative;
+  display: flex;
+  gap: 6px;
+}
+
+.cal-date input[type="text"] {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Only there to open the browser's month view, below the button. */
+.cal-date input[type="date"] {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .cal-check {

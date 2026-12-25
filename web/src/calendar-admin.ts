@@ -1,8 +1,9 @@
 // Phil's calendar section, the same in the control panel ("/api") and on the
 // online admin page ("/admin/api"): his own entries, found games, stream-free
 // days and the leagues whose games are looked up.
-import { dayText, timeText, WeekView } from "./calendar";
+import { dayText, WeekView } from "./calendar";
 import { addDays, type CalendarData, dayAt, daysBetween, type Entry, type Game, type Item, localZone, mondayOf } from "./calendar-days";
+import { dateText, parseDate, parseTime, timeText } from "./dates";
 import { el, when } from "./game-lists";
 
 type FoundGame = Game & {
@@ -79,8 +80,39 @@ function dialog(title: string, fields: Node[], save: () => Promise<unknown>, ext
 
 const field = (label: string, input: HTMLElement) => el("label", { className: "cal-field" }, el("span", {}, label), input);
 
-/** `YYYY-MM-DDTHH:MM` in the browser's time zone, for a date-and-time input. */
-const inputTime = (ms: number) => `${dayAt(ms)}T${new Date(ms).toTimeString().slice(0, 5)}`;
+// Browsers show their own date and time inputs in the browser's language
+// (12/31/2026, 8:15 PM), so these are text fields.
+function typed(value: string, required: boolean, placeholder: string, parse: (text: string) => string | null, problem: string) {
+  const input = el("input", { type: "text", required, value, placeholder, autocomplete: "off" });
+  const check = () => input.setCustomValidity(input.value.trim() && parse(input.value) === null ? problem : "");
+  input.addEventListener("input", check);
+  /** "" when empty (or not valid, which keeps the form from being sent). */
+  return { input, check, value: () => parse(input.value) ?? "" };
+}
+
+/** A time: 20:15. */
+function timeField(time: string, required = false) {
+  const { input, value } = typed(time, required, "20:15", parseTime, "A time like 20:15, please.");
+  return { element: input, value };
+}
+
+/** A date (value: YYYY-MM-DD): typed as 31.12.2026, or picked in the browser's month view. */
+function dateField(day: string, required = false) {
+  const { input, check, value } = typed(dateText(day), required, "31.12.2026", parseDate, "A date like 31.12.2026, please.");
+  const picker = el("input", { type: "date", tabIndex: -1 });
+  picker.setAttribute("aria-hidden", "true");
+  picker.addEventListener("change", () => {
+    if (picker.value) input.value = dateText(picker.value);
+    check();
+  });
+  const open = button("📅", { title: "Pick a date" });
+  open.setAttribute("aria-label", "Pick a date");
+  open.addEventListener("click", () => {
+    picker.value = value();
+    picker.showPicker();
+  });
+  return { element: el("div", { className: "cal-date" }, input, picker, open), input, value };
+}
 
 export class CalendarSection {
   readonly element = el("section", { className: "cal-section" });
@@ -209,8 +241,8 @@ export class CalendarSection {
 
   private editEntry(entry?: Entry) {
     const title = el("input", { type: "text", required: true, maxLength: 80, value: entry?.title ?? "", placeholder: "e.g. Movie night" });
-    const day = el("input", { type: "date", required: true, value: entry?.day ?? dayAt(Date.now()) });
-    const time = el("input", { type: "time", required: true, value: entry?.time ?? "20:00" });
+    const day = dateField(entry?.day ?? dayAt(Date.now()), true);
+    const time = timeField(entry?.time ?? "20:00", true);
     const note = el("input", { type: "text", maxLength: 200, value: entry?.note ?? "", placeholder: "optional" });
     const repeat = el(
       "select",
@@ -219,10 +251,12 @@ export class CalendarSection {
         el("option", { value, selected: value === (entry?.repeat ?? "") }, label),
       ),
     );
-    const until = el("input", { type: "date", value: entry?.until ?? "" });
-    const untilField = field("Until (empty: no end)", until);
+    const until = dateField(entry?.until ?? "");
+    const untilField = field("Until (empty: no end)", until.element);
     const showUntil = () => {
       untilField.hidden = !repeat.value;
+      // A mistake in a hidden field must not keep the form from being sent.
+      until.input.disabled = !repeat.value;
     };
     repeat.addEventListener("change", showUntil);
     showUntil();
@@ -232,7 +266,7 @@ export class CalendarSection {
       entry ? "Change entry" : "New entry",
       [
         field("Title", title),
-        el("div", { className: "row" }, field("Day", day), field("Time", time)),
+        el("div", { className: "row" }, field("Day", day.element), field("Time", time.element)),
         ...(zone === localZone() ? [] : [el("p", { className: "hint" }, `Day and time are in the time zone ${zone}.`)]),
         field("Note", note),
         el("div", { className: "row" }, field("Repeat", repeat), untilField),
@@ -241,11 +275,11 @@ export class CalendarSection {
         this.change("POST", path, {
           title: title.value,
           note: note.value,
-          day: day.value,
-          time: time.value,
+          day: day.value(),
+          time: time.value(),
           zone,
           repeat: repeat.value,
-          until: repeat.value ? until.value : "",
+          until: repeat.value ? until.value() : "",
         }),
       entry ? [{ act: () => this.change("DELETE", path) }] : [],
     );
@@ -255,13 +289,15 @@ export class CalendarSection {
     const path = `/games/${g.id}`;
     const found = g.found_day ? `${longDay(g.found_day)}, time open` : `${longDay(dayAt(g.found_start * 1000))}, ${timeText(g.found_start * 1000)}`;
     const title = el("input", { type: "text", maxLength: 80, value: g.title === g.found_title ? "" : g.title, placeholder: g.found_title });
-    const before = g.day ? "" : inputTime(g.start * 1000);
-    const start = el("input", { type: "datetime-local", value: before });
+    const day = dateField(g.day || dayAt(g.start * 1000), true);
+    const time = timeField(g.day ? "" : timeText(g.start * 1000));
+    const start = () => (time.value() ? `${day.value()}T${time.value()}` : "");
+    const before = start();
     const hidden = el("input", { type: "checkbox", checked: !!g.hidden });
     // Kept to the second unless touched.
     const chosen = () => {
-      if (start.value === before) return g.start === g.found_start && g.day === g.found_day ? 0 : g.start;
-      const at = Math.floor(new Date(start.value).getTime() / 1000) || 0;
+      if (start() === before) return g.start === g.found_start && g.day === g.found_day ? 0 : g.start;
+      const at = Math.floor(new Date(start()).getTime() / 1000) || 0;
       return !g.found_day && at === g.found_start ? 0 : at;
     };
     dialog(
@@ -269,7 +305,7 @@ export class CalendarSection {
       [
         el("p", { className: "hint" }, `${g.league} · found for ${found}${g.status ? ` · ${g.status}` : ""}`),
         field("Another title", title),
-        field("Starts", start),
+        el("div", { className: "row" }, field("Day", day.element), field("Time (empty: as found)", time.element)),
         el("label", { className: "cal-check" }, hidden, "Hide it from the calendar"),
       ],
       () => this.change("POST", path, { hidden: hidden.checked, title: title.value, start: chosen() }),
