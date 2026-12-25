@@ -1346,29 +1346,33 @@ function gamesOf(events) {
 
 /**
  * A league's games from today to the end of next week. The free API lists only
- * 3 games per day but whole rounds, so: ask for each day, then for every round
- * seen there.
+ * 3 games per day but whole rounds, so: ask day by day, and for every round
+ * once it is seen. Days with 3 known games or more need no question then.
  */
 async function findGames(ask, id, today) {
   const found = new Map();
   const rounds = new Set();
-  const add = (events) => {
+  const add = async (events) => {
     for (const e of events) {
       found.set(String(e.idEvent), e);
       const round = roundQuery(e);
-      if (round) rounds.add(round);
+      if (!round || rounds.has(round) || rounds.size >= MAX_ROUNDS) continue;
+      rounds.add(round);
+      for (const r of eventsOf(await ask(`eventsround.php?id=${id}&${round}`), id)) found.set(String(r.idEvent), r);
     }
   };
   // The Monday after next week.
   const end = today + (14 - ((new Date(today * 1000).getUTCDay() + 6) % 7)) * DAY_SECS;
   // Nothing happens between today (whose games may have begun) and the next game.
-  const [next] = gamesOf(eventsOf(await ask(`eventsnextleague.php?id=${id}`), id));
+  const coming = eventsOf(await ask(`eventsnextleague.php?id=${id}`), id);
+  const [next] = gamesOf(coming);
   const from = next && next.start >= today ? next.start - (next.start % DAY_SECS) : today;
+  if (next && from < end) await add(coming);
   for (let day = today; day < end; day += DAY_SECS) {
-    if (day === today || day >= from) add(eventsOf(await ask(`eventsday.php?d=${dayOf(day)}&l=${id}`), id));
-  }
-  for (const round of [...rounds].slice(0, MAX_ROUNDS)) {
-    for (const e of eventsOf(await ask(`eventsround.php?id=${id}&${round}`), id)) found.set(String(e.idEvent), e);
+    if (day > today && day < from) continue;
+    const date = dayOf(day);
+    if ([...found.values()].filter((e) => e.dateEvent === date).length >= 3) continue;
+    await add(eventsOf(await ask(`eventsday.php?d=${date}&l=${id}`), id));
   }
   return gamesOf([...found.values()])
     .filter((g) => g.start >= today && g.start < end + DAY_SECS)

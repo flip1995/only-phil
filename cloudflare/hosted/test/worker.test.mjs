@@ -1000,6 +1000,10 @@ test("calendar: looks to the end of next week, but not at empty days", async () 
     assert.deepEqual((await cal("")).json.games.map((g) => g.id), ["1", "2"]);
     assert.equal(pc.asked.length, 4, "next game, today, its day, its round");
     pc.asked.length = 0;
+    pc.sports = sportsDbWith([1, 2, 3, 4].map((id) => event(id, last + id * 3600)));
+    assert.deepEqual((await cal("/leagues/77/sync", {})).json, { games: 4 });
+    assert.equal(pc.asked.length, 3, "the round has that day's games already");
+    pc.asked.length = 0;
     pc.sports = sportsDbWith([event(3, last + 3 * DAY)]);
     assert.deepEqual((await cal("/leagues/77/sync", {})).json, { games: 0 });
     assert.equal(pc.asked.length, 2, "next game and today");

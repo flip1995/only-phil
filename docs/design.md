@@ -260,9 +260,10 @@ or sport. Only the Worker asks: nightly it works without the PC, and friends'
 browsers never contact another site. The free key returns at most 3 games per
 day but whole rounds, so an update asks `eventsday.php` for each day until the
 end of next week (without the empty ones between today and the league's next
-game, from `eventsnextleague.php`), collects the seasons and rounds seen there (at most 6), asks `eventsround.php` for each and
-keeps the games from today on. Games that moved away or disappeared are deleted,
-earlier ones stay. Round `0` means "no rounds"; it has only the season's first
+game, from `eventsnextleague.php`), and `eventsround.php` for each season and
+round as soon as it is seen (at most 6). Days with 3 known games or more are
+skipped. It keeps the games from today on. Games that moved away or disappeared
+are deleted, earlier ones stay. Round `0` means "no rounds"; it has only the season's first
 games, so such leagues get 3 games per day. A time of 00:00 UTC can be real or
 mean "not known yet": it counts as open if there's no local time with it or if
 the whole round is at 00:00. Any failure keeps the league's games and is shown.
@@ -277,8 +278,7 @@ in addition keep their own entries (`teams` is then `["", "Team"]`: "" is part
 of every name, so it matches every game).
 
 **Limits.** The free key was cut off after about 10 requests in a minute; an
-update needs 2 without games in these weeks, otherwise up to about 17 and at
-most 21. The Worker doesn't wait beforehand: when TheSportsDB refuses (for two
+update needs 2 without games in these weeks, otherwise about 10 and at most 21. The Worker doesn't wait beforehand: when TheSportsDB refuses (for two
 minutes), it keeps the answers it has for 10 minutes, the page counts down and
 the next try goes on from there. The nightly run waits by itself, at most twice.
 Cloudflare's free plan allows 50 requests and 10 ms of CPU
