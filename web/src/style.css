@@ -1735,6 +1735,13 @@ button.cal-open:hover {
   font-size: 0.9em;
 }
 
+.cal-wait {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+}
+
 .cal-date {
   position: relative;
   display: flex;

@@ -393,6 +393,8 @@ export class CalendarSection {
   private leagueRow(l: League): HTMLElement {
     const teams = button("Teams");
     teams.addEventListener("click", () => this.pickTeams(l));
+    const retry = button("Retry", { disabled: this.updating });
+    retry.addEventListener("click", () => this.update([l]));
     const remove = button("Remove", { className: "danger" });
     remove.addEventListener("click", () => {
       if (confirm(`Remove ${l.name} and its games from the calendar?`)) this.act("DELETE", `/leagues/${l.id}`);
@@ -407,7 +409,7 @@ export class CalendarSection {
         el("small", { className: "hint" }, ` ${l.sport}`),
         el("div", { className: "hint" }, l.teams.length ? l.teams.map((t) => t || "All teams").join(", ") : "All teams"),
         el("div", { className: "hint" }, l.synced ? `Last update: ${when(l.synced)}` : "Not updated yet"),
-        ...(l.error ? [el("div", { className: "error" }, `The last update failed: ${l.error}`)] : []),
+        ...(l.error ? [el("div", { className: "error cal-wait" }, `The last update failed: ${l.error}`, retry)] : []),
       ),
       el("div", { className: "row" }, teams, remove),
     );
@@ -463,22 +465,25 @@ export class CalendarSection {
       },
     );
     if (then) opened.addEventListener("close", then);
-    status.textContent = "Getting the league's teams…";
-    this.patiently(
-      () => this.api<{ teams: string[] }>("POST", `/leagues/${l.id}/teams`, {}),
-      (text) => {
-        status.textContent = text;
-      },
-      () => opened.open,
-    ).then(
-      ({ teams }) => {
-        show(teams);
-        status.textContent = "";
-      },
-      (e) => {
-        status.textContent = `Couldn't get all teams: ${(e as Error).message}`;
-      },
-    );
+    const getTeams = () => {
+      status.textContent = "Getting the league's teams…";
+      this.patiently(
+        () => this.api<{ teams: string[] }>("POST", `/leagues/${l.id}/teams`, {}),
+        (countdown) => status.replaceChildren(countdown),
+        () => opened.open,
+      ).then(
+        ({ teams }) => {
+          show(teams);
+          status.textContent = "";
+        },
+        (e) => {
+          const retry = button("Retry");
+          retry.addEventListener("click", getTeams);
+          status.replaceChildren(el("span", { className: "cal-wait" }, `Couldn't get all teams: ${(e as Error).message}`, retry));
+        },
+      );
+    };
+    getTeams();
   }
 
   private addForm(): HTMLElement {
@@ -494,16 +499,22 @@ export class CalendarSection {
       try {
         const found = await this.patiently(
           () => this.api<{ id: string; name: string; sport: string; games: Game[] }>("POST", "/leagues/look-up", { link: link.value }),
-          (text) => result.replaceChildren(el("p", { className: "hint" }, text)),
+          (countdown) => result.replaceChildren(el("p", { className: "hint" }, countdown)),
         );
         const add = button(`Add ${found.name}`, { className: "primary" });
         add.addEventListener("click", async () => {
           add.disabled = true;
+          const note = el("p", { className: "hint" });
+          result.append(note);
           try {
-            await this.patiently(() => this.api("POST", "/leagues", { link: found.id }));
+            await this.patiently(
+              () => this.api("POST", "/leagues", { link: found.id }),
+              (countdown) => note.replaceChildren(countdown),
+            );
           } catch (err) {
             add.disabled = false;
-            result.append(el("p", { className: "error" }, (err as Error).message));
+            note.className = "error";
+            note.textContent = (err as Error).message;
             return;
           }
           link.value = "";
@@ -557,18 +568,36 @@ export class CalendarSection {
     );
   }
 
-  /** Waits as long as TheSportsDB asks for, counting down, and tries again. */
-  private async patiently<T>(work: () => Promise<T>, show: (text: string) => void = () => undefined, wanted = () => true): Promise<T> {
-    for (let tries = 0; ; tries++) {
+  /**
+   * Waits as long as TheSportsDB asks for and tries again. `show` gets the
+   * countdown with a button to try right away.
+   */
+  private async patiently<T>(work: () => Promise<T>, show: (countdown: Node) => void = () => undefined, wanted = () => true): Promise<T> {
+    for (let tries = 0; ; ) {
       try {
         return await work();
       } catch (e) {
         if (!(e instanceof ApiError) || !e.retryAfter || tries >= 3) throw e;
-        for (let s = e.retryAfter; s > 0; s--) {
-          show(`TheSportsDB allows only a few requests a minute. Going on in ${s} s…`);
-          await new Promise((done) => setTimeout(done, 1000));
+        const text = el("span");
+        const now = button("Retry now");
+        show(el("span", { className: "cal-wait" }, text, now));
+        let clicked = false;
+        const click = new Promise<void>((done) =>
+          now.addEventListener("click", () => {
+            clicked = true;
+            now.disabled = true;
+            text.textContent = "Trying again…";
+            done();
+          }),
+        );
+        for (let s = e.retryAfter; s > 0 && !clicked; s--) {
+          text.textContent = `TheSportsDB allows only a few requests a minute. Going on in ${s} s…`;
+          await Promise.race([click, new Promise((done) => setTimeout(done, 1000))]);
           if (!wanted()) throw e;
         }
+        // Tries by hand don't count.
+        if (!clicked) tries++;
+        now.disabled = true;
       }
     }
   }
@@ -594,7 +623,7 @@ export class CalendarSection {
             return this.api("POST", `/leagues/${l.id}/sync`, {});
           },
           (wait) => {
-            this.progress.textContent = `${step}: ${wait}`;
+            this.progress.replaceChildren(`${step}: `, wait);
           },
         );
       } catch (e) {

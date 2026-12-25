@@ -336,9 +336,9 @@ Under **Calendar** in the control panel (and on the
   hide it or change its title or time; updates keep your changes.
 
 You can add up to 12 leagues. TheSportsDB's free access allows only a few
-requests a minute, so **Update now** may pause for a minute between leagues. Leagues
-without match days there (mostly those with games every day) show at most 3
-games per day.
+requests a minute, so **Update now** may pause for a minute between leagues;
+**Retry now** tries right away. Leagues without match days there (mostly those
+with games every day) show at most 3 games per day.
 
 ### Optional: hosting on Cloudflare (PC can be off)
 
