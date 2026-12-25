@@ -1021,9 +1021,9 @@ test("calendar: all teams of a league, also without games this week", async () =
     assert.deepEqual((await cal("/leagues/77/teams", {})).json, { teams: ["Away 1", "Away 2", "Away 3", "Home 1", "Home 2", "Home 3"] });
     assert.equal(pc.asked.length, 4);
     pc.sports = sportsDbWith([]);
-    assert.deepEqual((await cal("/leagues/77/teams", {})).json, { teams: [] });
+    assert.deepEqual((await cal("/leagues/78/teams", {})).json, { teams: [] });
     pc.sports = () => new Response("", { status: 503 });
-    assert.equal((await cal("/leagues/77/teams", {})).status, 502);
+    assert.equal((await cal("/leagues/79/teams", {})).status, 502);
     assert.equal((await cal("/games/77/teams", {})).status, 404);
   } finally {
     await mf.dispose();
@@ -1128,13 +1128,20 @@ test("calendar: asks at once, and goes on after the limit where it stopped", asy
     let left = 5;
     pc.sports = (url) => (left-- > 0 ? answers(url) : new Response("", { status: 429 }));
     const r = await cal("/leagues/77/sync", {});
-    assert.deepEqual([r.status, r.json.retry_after, pc.asked.length], [429, 60, 6]);
+    assert.deepEqual([r.status, r.json.retry_after, r.json.answers, pc.asked.length], [429, 60, 5, 6]);
     left = 100;
     assert.deepEqual((await cal("/leagues/77/sync", {})).json, { games: 1 });
     const all = 1 + daysLeft() + 1; // next game, days, round
     assert.equal(pc.asked.length, all + 1, "only what was missing");
     await cal("/leagues/77/sync", {});
     assert.equal(pc.asked.length, 2 * all + 1, "a new update asks for everything");
+
+    // What the team list got needs no second question.
+    pc.asked.length = 0;
+    await cal("/leagues/77/teams", {});
+    await cal("/leagues/77/sync", {});
+    assert.equal(new Set(pc.asked).size, pc.asked.length, "nothing twice");
+    assert.ok(pc.asked.length > all);
 
     // At night nobody asks again: the run waits by itself.
     await db.prepare("UPDATE calendar_leagues SET tried = 0, synced = 0").run();

@@ -33,6 +33,8 @@ class ApiError extends Error {
     message: string,
     /** Seconds to wait before trying again. */
     readonly retryAfter = 0,
+    /** What TheSportsDB answered already; the next try goes on from there. */
+    readonly answers = 0,
   ) {
     super(message);
   }
@@ -120,6 +122,8 @@ export class CalendarSection {
   private data?: Data;
   private shown = "";
   private updating = false;
+  /** The league being updated: its last problem is no news then. */
+  private current = "";
   private week = new WeekView<FoundGame>((item, node) => this.dress(item, node));
   private status = el("p", { className: "error" });
   private entries = el("div", { className: "cal-list" });
@@ -156,7 +160,7 @@ export class CalendarSection {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new ApiError(data.error ?? `${response.status} ${response.statusText}`, data.retry_after);
+    if (!response.ok) throw new ApiError(data.error ?? `${response.status} ${response.statusText}`, data.retry_after, data.answers);
     return data as T;
   }
 
@@ -408,10 +412,10 @@ export class CalendarSection {
         el("strong", {}, l.name),
         el("small", { className: "hint" }, ` ${l.sport}`),
         el("div", { className: "hint" }, l.teams.length ? l.teams.map((t) => t || "All teams").join(", ") : "All teams"),
-        el("div", { className: "hint" }, l.synced ? `Last update: ${when(l.synced)}` : "Not updated yet"),
-        ...(l.error ? [el("div", { className: "error" }, `The last update failed: ${l.error}`)] : []),
+        el("div", { className: "hint" }, `${l.synced ? `Last update: ${when(l.synced)}` : "Not updated yet"}${this.current === l.id ? " · updating…" : ""}`),
+        ...(l.error && this.current !== l.id ? [el("div", { className: "error" }, `The last update failed: ${l.error}`)] : []),
       ),
-      el("div", { className: "row" }, ...(l.error ? [retry] : []), teams, remove),
+      el("div", { className: "row" }, ...(l.error && this.current !== l.id ? [retry] : []), teams, remove),
     );
   }
 
@@ -580,6 +584,7 @@ export class CalendarSection {
       } catch (e) {
         if (!(e instanceof ApiError) || !e.retryAfter || tries >= 3) throw e;
         const text = el("span");
+        const got = e.answers ? ` ${e.answers} ${e.answers === 1 ? "answer is" : "answers are"} here already.` : "";
         const now = button("Retry now");
         show(el("span", { className: "cal-wait" }, text, now));
         let clicked = false;
@@ -592,7 +597,7 @@ export class CalendarSection {
           }),
         );
         for (let s = e.retryAfter; s > 0 && !clicked; s--) {
-          text.textContent = `${refused} Going on in ${s} s…`;
+          text.textContent = `${refused}${got} Going on in ${s} s…`;
           await Promise.race([click, new Promise((done) => setTimeout(done, 1000))]);
           if (!wanted()) throw e;
         }
@@ -614,9 +619,10 @@ export class CalendarSection {
       this.shown = "";
       return this.load();
     };
-    await refresh();
     const failed: string[] = [];
     for (const [i, l] of leagues.entries()) {
+      this.current = l.id;
+      await refresh();
       const step = `${l.name} (${i + 1} of ${leagues.length})`;
       const text = `Updating ${step}…`;
       this.progress.textContent = text;
@@ -633,8 +639,8 @@ export class CalendarSection {
       } catch (e) {
         failed.push(`${l.name}: ${(e as Error).message}`);
       }
-      await refresh();
     }
+    this.current = "";
     this.updating = false;
     this.progress.textContent = failed.length ? `Not everything could be updated. ${failed.join(" ")}` : "Updated.";
     await refresh();

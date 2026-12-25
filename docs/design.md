@@ -278,11 +278,12 @@ in addition keep their own entries (`teams` is then `["", "Team"]`: "" is part
 of every name, so it matches every game).
 
 **Limits.** The free key was cut off after about 10 requests in a minute; an
-update needs 2 without games in these weeks, otherwise about 10 and at most 21. The Worker doesn't wait beforehand: when TheSportsDB refuses (for two
-minutes), it keeps the answers it has for 10 minutes, the page counts down and
-the next try goes on from there. The nightly run waits by itself, at most twice.
-Cloudflare's free plan allows 50 requests and 10 ms of CPU
-time per run. So each nightly run (every 3 minutes for an hour) updates one
+update needs 2 without games in these weeks, otherwise about 10 and at most 21.
+The Worker doesn't wait beforehand: when TheSportsDB refuses (for two minutes),
+it keeps the answers it has for 10 minutes in Cloudflare's cache, the page
+counts down and the next try goes on from there. The nightly run waits by
+itself, at most twice. Cloudflare's free plan allows 50 requests and 10 ms of
+CPU time per run. So each nightly run (every 3 minutes for an hour) updates one
 league: the one waiting longest, then failed ones again. 20 runs for at most 12
 leagues leave room for that.
 

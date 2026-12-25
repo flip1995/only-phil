@@ -826,8 +826,8 @@ const FREE_KEY = "123";
 const KEY_SETTING = "sportsdb_key";
 /** Pause between requests. */
 const PACE_MS = 500;
-/** How long answers count for the next try. */
-const KEPT_MS = 10 * 60 * 1000;
+/** How long answers count for the next try (seconds). */
+const KEPT_SECS = 600;
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_RESPONSE = 1000000;
 /** After "too many requests", wait this long if the answer doesn't say (seconds). */
@@ -1160,38 +1160,68 @@ async function runForPc(request, env, ctx) {
 
 /** A problem at TheSportsDB, in words that never contain the key. */
 class SportsDbError extends Error {
-  constructor(message, retryAfter = 0) {
+  /** `answers`: how many there are already, for the next try. */
+  constructor(message, retryAfter = 0, answers = 0) {
     super(message);
     this.retryAfter = retryAfter;
+    this.answers = answers;
   }
 }
 
 /** Runs `work`; its result or TheSportsDB's problem becomes the answer. */
 async function askSportsDb(work) {
   try {
-    const result = await work();
-    kept.clear();
-    return json(result);
+    return json(await work());
   } catch (e) {
-    if (!e.retryAfter) kept.clear();
     if (!(e instanceof SportsDbError)) throw e;
-    return e.retryAfter ? json({ error: e.message, retry_after: e.retryAfter }, 429) : json({ error: e.message }, 502);
+    return e.retryAfter ? json({ error: e.message, retry_after: e.retryAfter, answers: e.answers }, 429) : json({ error: e.message }, 502);
   }
 }
 
 /**
- * Answers from before "too many requests", so that the next try goes on where
- * this one stopped: path -> { text, at }. Without the API key.
+ * TheSportsDB's answers, for a few minutes: a try after "too many requests"
+ * goes on where the last one stopped, and an update uses what the look-up or
+ * the team list just got. In Cloudflare's cache, as a Worker's memory can be
+ * gone by the next request. Without the API key.
  */
-const kept = new Map();
+const kept = {
+  key: (path) => `${SPORTSDB}/${path}`,
+  async get(path) {
+    try {
+      const response = await (await caches.open("sportsdb")).match(kept.key(path));
+      return response ? await response.text() : null;
+    } catch {
+      return null; // Then ask again.
+    }
+  },
+  async set(path, text) {
+    try {
+      const headers = { "cache-control": `max-age=${KEPT_SECS}`, "content-type": "application/json" };
+      await (await caches.open("sportsdb")).put(kept.key(path), new Response(text, { headers }));
+    } catch (e) {
+      console.error(e);
+    }
+  },
+  async forget(paths) {
+    try {
+      const cache = await caches.open("sportsdb");
+      await Promise.all([...paths].map((path) => cache.delete(kept.key(path))));
+    } catch (e) {
+      console.error(e);
+    }
+  },
+};
 
 /** Asks TheSportsDB, one request at a time and not too quickly; `waits`: how often it may wait for the limit. */
 function sportsDb(site, waits = 0) {
   const own = site[KEY_SETTING];
   let last = 0;
   const ask = async (path) => {
-    const before = kept.get(path);
-    if (before && Date.now() - before.at < KEPT_MS) return JSON.parse(before.text);
+    const before = await kept.get(path);
+    if (before !== null) {
+      ask.answered.add(path);
+      return JSON.parse(before);
+    }
     const wait = last + PACE_MS - Date.now();
     if (wait > 0) await new Promise((done) => setTimeout(done, wait));
     last = Date.now();
@@ -1216,7 +1246,7 @@ function sportsDb(site, waits = 0) {
         await new Promise((done) => setTimeout(done, secs * NIGHT_SECOND_MS));
         return ask(path);
       }
-      throw new SportsDbError("TheSportsDB gets too many requests right now.", secs);
+      throw new SportsDbError("TheSportsDB gets too many requests right now.", secs, ask.answered.size);
     }
     if (response.status !== 200) {
       throw new SportsDbError(`TheSportsDB answered with an error (HTTP ${response.status})${own ? "; check your API key" : ""}.`);
@@ -1224,7 +1254,8 @@ function sportsDb(site, waits = 0) {
     try {
       const data = JSON.parse(text);
       if (data && typeof data === "object") {
-        kept.set(path, { text, at: Date.now() });
+        await kept.set(path, text);
+        ask.answered.add(path);
         return data;
       }
     } catch {
@@ -1232,6 +1263,8 @@ function sportsDb(site, waits = 0) {
     }
     throw new SportsDbError(`TheSportsDB sent something unreadable${own ? "; check your API key" : ""}.`);
   };
+  /** The paths that have an answer. */
+  ask.answered = new Set();
   return ask;
 }
 
@@ -1385,17 +1418,18 @@ async function syncLeague(db, site, id, waits = 0) {
   const today = t - (t % DAY_SECS);
   const known = await db.prepare("UPDATE calendar_leagues SET tried = ?2 WHERE id = ?1 RETURNING id").bind(id, t).first();
   if (!known) return { error: CALENDAR.noLeague };
+  const ask = sportsDb(site, waits);
   let games;
   try {
-    games = await findGames(sportsDb(site, waits), id, today);
-    kept.clear();
+    games = await findGames(ask, id, today);
+    await kept.forget(ask.answered);
   } catch (e) {
     const ours = e instanceof SportsDbError;
-    if (!e.retryAfter) kept.clear();
+    if (!e.retryAfter) await kept.forget(ask.answered);
     if (!ours) console.error(e);
     const error = ours ? e.message : "Something went wrong.";
     await db.batch([db.prepare("UPDATE calendar_leagues SET error = ?2 WHERE id = ?1").bind(id, error), bump(db)]);
-    return { error, retryAfter: e.retryAfter };
+    return { error, retryAfter: e.retryAfter, answers: e.answers };
   }
   const rows = JSON.stringify(games);
   await db.batch([
@@ -1431,9 +1465,9 @@ async function syncNow(db, site, id, ctx) {
   const work = syncLeague(db, site, id);
   // Finish even if the page is closed meanwhile.
   ctx?.waitUntil(work.catch(() => undefined));
-  const { error, retryAfter, games } = await work;
+  const { error, retryAfter, answers, games } = await work;
   if (error === CALENDAR.noLeague) return json({ error }, 400);
-  if (error) return json({ error, ...(retryAfter ? { retry_after: retryAfter } : {}) }, retryAfter ? 429 : 502);
+  if (error) return json({ error, ...(retryAfter ? { retry_after: retryAfter, answers } : {}) }, retryAfter ? 429 : 502);
   return json({ games });
 }
 
