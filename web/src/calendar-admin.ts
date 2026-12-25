@@ -18,7 +18,7 @@ type League = {
   id: string;
   name: string;
   sport: string;
-  /** Empty: every game. */
+  /** Empty: every game. With "": also every game, but those of the other teams stand alone. */
   teams: string[];
   known_teams: string[];
   /** Last update that worked (Unix seconds, 0: never). */
@@ -76,6 +76,7 @@ function dialog(title: string, fields: Node[], save: () => Promise<unknown>, ext
   box.addEventListener("close", () => box.remove());
   document.body.append(box);
   box.showModal();
+  return box;
 }
 
 const field = (label: string, input: HTMLElement) => el("label", { className: "cal-field" }, el("span", {}, label), input);
@@ -198,15 +199,16 @@ export class CalendarSection {
   // ---------- Entries and games ----------
 
   private dress(item: Item<FoundGame>, node: HTMLElement): HTMLElement {
-    const { entry, game } = item;
+    const { entry, games } = item;
+    const game = item.game ?? games?.[0];
     const open = el("button", { type: "button", className: `${node.className} cal-open` }, ...node.childNodes);
     if (game?.hidden) {
       open.classList.add("off");
       open.append(el("small", { className: "cal-status" }, "hidden"));
-    } else if (game && edited(game)) {
+    } else if (games ? games.some(edited) : game && edited(game)) {
       open.append(el("small", { className: "cal-status" }, "changed"));
     }
-    open.addEventListener("click", () => (entry ? this.editEntry(entry) : this.editGame(game!)));
+    open.addEventListener("click", () => (entry ? this.editEntry(entry) : games ? this.editConference(games) : this.editGame(game!)));
     return open;
   }
 
@@ -282,6 +284,44 @@ export class CalendarSection {
           until: repeat.value ? until.value() : "",
         }),
       entry ? [{ act: () => this.change("DELETE", path) }] : [],
+    );
+  }
+
+  /** A conference: hide it as a whole, or change one of its games. */
+  private editConference(games: FoundGame[]) {
+    const [first] = games;
+    const hidden = el("input", { type: "checkbox", checked: !!first.hidden });
+    const start = first.day ? `${longDay(first.day)}, time open` : `${longDay(dayAt(first.start * 1000))}, ${timeText(first.start * 1000)}`;
+    const box = dialog(
+      `${first.league} conference`,
+      [
+        el("p", { className: "hint" }, `${start} · ${games.length} games. Click one to change only that game.`),
+        el(
+          "div",
+          { className: "cal-teams" },
+          ...games.map((g) => {
+            const row = button(g.title, { className: "cal-row" });
+            row.addEventListener("click", () => {
+              box.close();
+              this.editGame(g);
+            });
+            return row;
+          }),
+        ),
+        el("label", { className: "cal-check" }, hidden, "Hide the whole conference from the calendar"),
+      ],
+      async () => {
+        if (hidden.checked === !!first.hidden) return;
+        for (const g of games) {
+          await this.api("POST", `/games/${g.id}`, {
+            hidden: hidden.checked,
+            title: g.title === g.found_title ? "" : g.title,
+            start: g.start === g.found_start && g.day === g.found_day ? 0 : g.start,
+          });
+        }
+        this.shown = "";
+        await this.load();
+      },
     );
   }
 
@@ -365,7 +405,7 @@ export class CalendarSection {
         {},
         el("strong", {}, l.name),
         el("small", { className: "hint" }, ` ${l.sport}`),
-        el("div", { className: "hint" }, l.teams.length ? l.teams.join(", ") : "Every game"),
+        el("div", { className: "hint" }, l.teams.length ? l.teams.map((t) => t || "All teams").join(", ") : "All teams"),
         el("div", { className: "hint" }, l.synced ? `Last update: ${when(l.synced)}` : "Not updated yet"),
         ...(l.error ? [el("div", { className: "error" }, `The last update failed: ${l.error}`)] : []),
       ),
@@ -373,19 +413,31 @@ export class CalendarSection {
     );
   }
 
-  private pickTeams(l: League) {
-    const chosen = new Set(l.teams);
-    const names = [...new Set([...l.known_teams, ...l.teams])].sort((a, b) => a.localeCompare(b));
+  /** `then` runs once the dialog is closed. */
+  private pickTeams(l: League, then?: () => void) {
+    const all = el("input", { type: "checkbox", checked: !l.teams.length || l.teams.includes("") });
+    const picked = l.teams.filter(Boolean);
+    const status = el("p", { className: "hint" });
+    status.setAttribute("role", "status");
     const list = el("div", { className: "cal-teams" });
+    const inputs = () => [...list.querySelectorAll("input")];
     const box = (name: string, checked: boolean) =>
       el("label", { className: "cal-check" }, el("input", { type: "checkbox", value: name, checked }), name);
-    list.append(...names.map((n) => box(n, chosen.has(n))));
+    /** Adds teams in alphabetical order; keeps what is ticked. */
+    const show = (teams: string[]) => {
+      const ticked = new Map(inputs().map((i) => [i.value, i.checked]));
+      for (const t of teams) if (!ticked.has(t)) ticked.set(t, picked.includes(t));
+      list.replaceChildren(...[...ticked].sort(([a], [b]) => a.localeCompare(b)).map(([t, on]) => box(t, on)));
+    };
+    show([...l.known_teams, ...picked]);
     const typed = el("input", { type: "text", maxLength: 60, placeholder: "Another team" });
     const add = button("Add");
     const addTyped = () => {
       const name = typed.value.trim();
-      if (name) list.prepend(box(name, true));
       typed.value = "";
+      if (!name) return;
+      show([name]);
+      for (const i of inputs()) if (i.value === name) i.checked = true;
     };
     add.addEventListener("click", addTyped);
     typed.addEventListener("keydown", (e) => {
@@ -393,17 +445,38 @@ export class CalendarSection {
       e.preventDefault();
       addTyped();
     });
-    dialog(
+    const opened = dialog(
       l.name,
       [
-        el("p", { className: "hint" }, "Pick the teams whose games you stream. Without any, every game of the league shows. Part of a name is enough."),
+        el("label", { className: "cal-check" }, all, el("strong", {}, "All teams")),
+        el("p", { className: "hint" }, "Every game; those at the same time become one entry, the conference."),
+        el("p", { className: "hint" }, "Teams whose games always get their own entry:"),
         list,
+        status,
         el("div", { className: "row" }, typed, add),
       ],
       () => {
         addTyped();
-        const teams = [...list.querySelectorAll("input")].filter((i) => i.checked).map((i) => i.value);
-        return this.change("POST", `/leagues/${l.id}`, { teams });
+        const teams = inputs().filter((i) => i.checked).map((i) => i.value);
+        if (!teams.length && !all.checked) throw new Error("Pick a team, or All teams.");
+        return this.change("POST", `/leagues/${l.id}`, { teams: all.checked ? ["", ...teams] : teams });
+      },
+    );
+    if (then) opened.addEventListener("close", then);
+    status.textContent = "Getting the league's teams…";
+    this.patiently(
+      () => this.api<{ teams: string[] }>("POST", `/leagues/${l.id}/teams`, {}),
+      (text) => {
+        status.textContent = text;
+      },
+      () => opened.open,
+    ).then(
+      ({ teams }) => {
+        show(teams);
+        status.textContent = "";
+      },
+      (e) => {
+        status.textContent = `Couldn't get all teams: ${(e as Error).message}`;
       },
     );
   }
@@ -437,9 +510,8 @@ export class CalendarSection {
           result.replaceChildren();
           this.shown = "";
           await this.load();
-          await this.update((this.data?.leagues ?? []).filter((l) => l.id === found.id));
           const league = this.data?.leagues.find((l) => l.id === found.id);
-          if (league?.synced) this.pickTeams(league);
+          if (league) this.pickTeams(league, () => this.update([league]));
         });
         result.replaceChildren(
           el("p", {}, el("strong", {}, found.name), el("span", { className: "hint" }, ` ${found.sport}`)),
@@ -486,7 +558,7 @@ export class CalendarSection {
   }
 
   /** Waits as long as TheSportsDB asks for, counting down, and tries again. */
-  private async patiently<T>(work: () => Promise<T>, show: (text: string) => void = () => undefined): Promise<T> {
+  private async patiently<T>(work: () => Promise<T>, show: (text: string) => void = () => undefined, wanted = () => true): Promise<T> {
     for (let tries = 0; ; tries++) {
       try {
         return await work();
@@ -495,6 +567,7 @@ export class CalendarSection {
         for (let s = e.retryAfter; s > 0; s--) {
           show(`TheSportsDB allows only a few requests a minute. Going on in ${s} s…`);
           await new Promise((done) => setTimeout(done, 1000));
+          if (!wanted()) throw e;
         }
       }
     }

@@ -24,6 +24,10 @@ export type Game = {
   /** The date, while the time isn't known. */
   day: string;
   status: "" | "postponed" | "cancelled";
+  /** 1: shown because of "All teams", not for a picked team. */
+  conference?: number;
+  /** Only Phil gets hidden games. */
+  hidden?: number;
 };
 
 export type CalendarData<G extends Game = Game> = { entries: Entry[]; games: G[]; free_days: string[] };
@@ -34,6 +38,8 @@ export type Item<G extends Game = Game> = {
   at: number | null;
   entry?: Entry;
   game?: G;
+  /** A conference: games of a league that start at the same time, without those of picked teams. */
+  games?: G[];
 };
 
 /** Entries show up to this many days ahead. */
@@ -119,10 +125,23 @@ export function itemsByDay<G extends Game>(data: CalendarData<G>, now: number, z
     if (day <= last) items.get(day)?.push(item);
   };
   const free = new Set(data.free_days);
+  const conferences = new Map<string, Item<G> & { games: G[]; day: string }>();
   for (const game of data.games) {
     const at = game.day ? null : game.start * 1000;
     const day = at === null ? game.day : dayAt(at, zone);
-    if (!free.has(day)) add(day, { title: game.title, at, game });
+    if (free.has(day)) continue;
+    if (!game.conference) {
+      add(day, { title: game.title, at, game });
+      continue;
+    }
+    const key = [game.league, at ?? day, game.status, game.hidden ?? 0].join("|");
+    const conference = conferences.get(key) ?? { title: "Conference", at, games: [], day };
+    conference.games.push(game);
+    conferences.set(key, conference);
+  }
+  for (const { day, ...item } of conferences.values()) {
+    const [game] = item.games;
+    add(day, item.games.length > 1 ? item : { title: game.title, at: item.at, game });
   }
   // One day more on both sides: the entry's time zone may be on another date.
   for (const day of daysBetween(addDays(days[0], -1), addDays(days[13], 1))) {

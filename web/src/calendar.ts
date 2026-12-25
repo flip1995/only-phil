@@ -17,6 +17,8 @@ export class WeekView<G extends Game = Game> {
   readonly element = el("div", { className: "calendar" });
   /** The day shown where there is only room for one. */
   private selected = "";
+  /** Conferences whose games are unfolded (redrawing must not fold them). */
+  private unfolded = new Set<string>();
 
   /** `dress`: Phil's additions to an entry (else it is just text). */
   constructor(private dress?: (item: Item<G>, node: HTMLElement) => HTMLElement) {}
@@ -102,7 +104,8 @@ export class WeekView<G extends Game = Game> {
   }
 
   private item(item: Item<G>, now: number): HTMLElement {
-    const { game, entry, at } = item;
+    const { entry, at, games } = item;
+    const game = item.game ?? games?.[0];
     const detail = game?.league ?? entry?.note;
     const node = el(
       "div",
@@ -110,10 +113,24 @@ export class WeekView<G extends Game = Game> {
       el("time", {}, at === null ? "time open" : timeText(at)),
       el("strong", {}, item.title),
       ...(detail ? [el("small", {}, detail)] : []),
+      ...(games ? [this.dress ? el("small", {}, `${games.length} games`) : this.unfold(games, at)] : []),
       ...(game?.status ? [el("small", { className: "cal-status" }, game.status)] : []),
     );
     if (game?.status) node.classList.add("off");
     return this.dress ? this.dress(item, node) : node;
+  }
+
+  /** A conference's games, to unfold. */
+  private unfold(games: G[], at: number | null): HTMLElement {
+    const key = `${games[0].league}|${at ?? games[0].day}`;
+    const list = el(
+      "details",
+      { open: this.unfolded.has(key) },
+      el("summary", {}, `${games.length} games`),
+      ...games.map((g) => el("div", {}, g.title)),
+    );
+    list.addEventListener("toggle", () => (list.open ? this.unfolded.add(key) : this.unfolded.delete(key)));
+    return list;
   }
 }
 

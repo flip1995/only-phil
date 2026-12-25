@@ -826,16 +826,18 @@ const FREE_KEY = "123";
 const KEY_SETTING = "sportsdb_key";
 /** Pause between requests. */
 const PACE_MS = 500;
-/** The free key gets about 10 requests a minute, then none for a while. */
-const FREE_REQUESTS = 9;
-const FREE_WINDOW_MS = 62000;
+/** How long answers count for the next try. */
+const KEPT_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 10000;
 const MAX_RESPONSE = 1000000;
 /** After "too many requests", wait this long if the answer doesn't say (seconds). */
-const BUSY_SECS = 70;
+const BUSY_SECS = 60;
+/** The nightly update waits by itself, once per run. */
+const NIGHT_WAIT_MS = 65000;
 const DAY_SECS = 24 * 3600;
 /** Today and the 6 days after it. */
 const SYNC_DAYS = 7;
+const MAX_LEAGUE_TEAMS = 200;
 const MAX_ROUNDS = 6;
 const MAX_LEAGUE_GAMES = 300;
 const MAX_LEAGUES = 12;
@@ -896,7 +898,7 @@ function leagueId(raw) {
   return /^(?:https?:\/\/)?(?:www\.)?thesportsdb\.com\/(?:league|season)\/(\d{1,10})(?:[-/?#].*)?$/s.exec(s)?.[1] ?? null;
 }
 
-/** Team names, cleaned, without doubles; null: not a list, or too many. */
+/** Team names, cleaned, without doubles; null: not a list, or too many. "" (part of every name) is "All teams"; so is an empty list. */
 function cleanTeams(raw) {
   if (!Array.isArray(raw) || !raw.every((t) => typeof t === "string")) return null;
   const teams = new Map();
@@ -904,7 +906,8 @@ function cleanTeams(raw) {
     const key = team.toLowerCase();
     if (team && !teams.has(key)) teams.set(key, team);
   }
-  return teams.size <= MAX_TEAMS ? [...teams.values()] : null;
+  if (teams.size > MAX_TEAMS) return null;
+  return [...(teams.size && raw.includes("") ? [""] : []), ...teams.values()];
 }
 
 /** One of Phil's own entries, cleaned, or `{ error }`. */
@@ -929,6 +932,15 @@ const FREE_DAYS = "SELECT day FROM calendar_free_days WHERE day >= ?1 ORDER BY d
 /** Before the new only-phil ran once, D1 has no calendar tables. */
 const tablesMissing = (e) => /no such table/i.test(String(e?.message ?? e));
 
+/**
+ * 1: shown because of "All teams", not for a picked team. Such games at the
+ * same time become one entry, the conference (web/src/calendar-days.ts).
+ */
+const CONFERENCE = `(SELECT (l.teams = '[]' OR EXISTS (SELECT 1 FROM json_each(l.teams) WHERE value = ''))
+  AND NOT EXISTS (SELECT 1 FROM json_each(l.teams) t WHERE t.value <> ''
+    AND (instr(lower(g.home), lower(t.value)) > 0 OR instr(lower(g.away), lower(t.value)) > 0))
+  FROM calendar_games g JOIN calendar_leagues l ON l.id = g.league_id WHERE g.id = calendar_shown.id) AS conference`;
+
 /** What friends see (as `for_friends` in src/calendar.rs). */
 async function friendsCalendar(db) {
   const t = now();
@@ -937,7 +949,7 @@ async function friendsCalendar(db) {
       db.prepare(ENTRIES),
       db
         .prepare(
-          `SELECT id, league, title, start, day, status FROM calendar_shown
+          `SELECT id, league, title, start, day, status, ${CONFERENCE} FROM calendar_shown
            WHERE hidden = 0 AND start >= ?1 AND start < ?2 ORDER BY start, title`,
         )
         .bind(t - 9 * DAY_SECS, t + 9 * DAY_SECS),
@@ -957,8 +969,8 @@ async function philsCalendar(db, site) {
     db.prepare(ENTRIES),
     db
       .prepare(
-        `SELECT id, league_id, league, title, start, day, status, hidden, found_title, found_start, found_day
-         FROM calendar_shown WHERE start >= ?1 AND start < ?2 ORDER BY start, title`,
+        `SELECT id, league_id, league, title, start, day, status, hidden, found_title, found_start, found_day,
+         ${CONFERENCE} FROM calendar_shown WHERE start >= ?1 AND start < ?2 ORDER BY start, title`,
       )
       .bind(t - 9 * DAY_SECS, t + 9 * DAY_SECS),
     db.prepare(FREE_DAYS).bind(dayOf(t - 9 * DAY_SECS)),
@@ -1071,7 +1083,7 @@ async function calendarAction(method, path, body, db, site, ctx) {
     return added.ok ? json({ id }) : added;
   }
 
-  const [, kind, id, action] = /^\/(entries|games|leagues)\/([0-9a-f]{1,16})(\/sync)?$/.exec(path) ?? [];
+  const [, kind, id, action] = /^\/(entries|games|leagues)\/([0-9a-f]{1,16})(\/sync|\/teams)?$/.exec(path) ?? [];
   if (!kind || (action && kind !== "leagues")) return null;
   const remove = method === "DELETE" && !action;
   if (kind === "entries" && remove) {
@@ -1108,6 +1120,7 @@ async function calendarAction(method, path, body, db, site, ctx) {
       CALENDAR.noLeague,
     );
   }
+  if (kind === "leagues" && post && action === "/teams") return askSportsDb(() => leagueTeams(sportsDb(site), id));
   if (kind === "leagues" && post && action) return syncNow(db, site, id, ctx);
   if (kind === "leagues" && post) {
     const teams = cleanTeams(body.teams);
@@ -1138,6 +1151,7 @@ async function runForPc(request, env, ctx) {
     const site = await siteValues(db);
     if (body.do === "name") return await askSportsDb(() => leagueName(sportsDb(site), body.league));
     if (body.do === "lookup") return await askSportsDb(() => lookUpLeague(sportsDb(site), body.league));
+    if (body.do === "teams") return await askSportsDb(() => leagueTeams(sportsDb(site), body.league));
     if (body.do === "sync") return await syncNow(db, site, body.league, ctx);
     return json({ error: "Not found." }, 404);
   } catch (e) {
@@ -1157,32 +1171,32 @@ class SportsDbError extends Error {
 /** Runs `work`; its result or TheSportsDB's problem becomes the answer. */
 async function askSportsDb(work) {
   try {
-    return json(await work());
+    const result = await work();
+    kept.clear();
+    return json(result);
   } catch (e) {
+    if (!e.retryAfter) kept.clear();
     if (!(e instanceof SportsDbError)) throw e;
     return e.retryAfter ? json({ error: e.message, retry_after: e.retryAfter }, 429) : json({ error: e.message }, 502);
   }
 }
 
-/** When this Worker instance asked with the free key lately (ms). */
-let asked = [];
+/**
+ * Answers from before "too many requests", so that the next try goes on where
+ * this one stopped: path -> { text, at }. Without the API key.
+ */
+const kept = new Map();
 
-/** How long until `n` more requests are fine with the free key (ms). */
-function waitFor(n) {
-  asked = asked.filter((at) => Date.now() - at < FREE_WINDOW_MS);
-  const over = asked.length + n - FREE_REQUESTS;
-  return over > 0 ? Math.max(0, asked[Math.min(over, asked.length) - 1] + FREE_WINDOW_MS - Date.now()) : 0;
-}
-
-/** Asks TheSportsDB, one request at a time and not too quickly. */
-function sportsDb(site) {
+/** Asks TheSportsDB, one request at a time and not too quickly; `waits`: how often it may wait for the limit. */
+function sportsDb(site, waits = 0) {
   const own = site[KEY_SETTING];
   let last = 0;
-  return async (path) => {
-    const wait = Math.max(last + PACE_MS - Date.now(), own ? 0 : waitFor(1));
+  const ask = async (path) => {
+    const before = kept.get(path);
+    if (before && Date.now() - before.at < KEPT_MS) return JSON.parse(before.text);
+    const wait = last + PACE_MS - Date.now();
     if (wait > 0) await new Promise((done) => setTimeout(done, wait));
     last = Date.now();
-    if (!own) asked.push(last);
     let response;
     let text;
     try {
@@ -1198,6 +1212,10 @@ function sportsDb(site) {
       throw new SportsDbError("TheSportsDB doesn't answer.");
     }
     if (response.status === 429) {
+      if (waits-- > 0) {
+        await new Promise((done) => setTimeout(done, NIGHT_WAIT_MS));
+        return ask(path);
+      }
       const said = Number(response.headers.get("retry-after"));
       throw new SportsDbError("TheSportsDB gets too many requests right now.", said > 0 ? Math.min(600, Math.ceil(said) + 1) : BUSY_SECS);
     }
@@ -1206,12 +1224,16 @@ function sportsDb(site) {
     }
     try {
       const data = JSON.parse(text);
-      if (data && typeof data === "object") return data;
+      if (data && typeof data === "object") {
+        kept.set(path, { text, at: Date.now() });
+        return data;
+      }
     } catch {
       // Not JSON.
     }
     throw new SportsDbError(`TheSportsDB sent something unreadable${own ? "; check your API key" : ""}.`);
   };
+  return ask;
 }
 
 async function limitedText(response) {
@@ -1248,6 +1270,22 @@ async function lookUpLeague(ask, id) {
   return { ...league, games: gamesOf(next).slice(0, 5) };
 }
 
+/** Names the league's teams: whoever plays in its last and its next round. */
+async function leagueTeams(ask, id) {
+  const teams = new Set();
+  const rounds = new Set();
+  for (const which of ["eventsnextleague", "eventspastleague"]) {
+    for (const e of eventsOf(await ask(`${which}.php?id=${id}`), id)) {
+      const round = roundQuery(e);
+      if (!round || rounds.has(round) || rounds.size >= 2) continue;
+      rounds.add(round);
+      for (const { home, away } of gamesOf(eventsOf(await ask(`eventsround.php?id=${id}&${round}`), id))) teams.add(home).add(away);
+    }
+  }
+  teams.delete("");
+  return { teams: [...teams].sort().slice(0, MAX_LEAGUE_TEAMS) };
+}
+
 /** `YYYY-MM-DDTHH:MM:SS` (UTC, or with its own offset) in Unix seconds, or null. */
 function unixOf(timestamp) {
   const m = /^(20\d\d-\d\d-\d\d)[T ](\d\d:\d\d)(?::\d\d)?(?:\.\d+)?(Z|[+-]\d\d:?\d\d)?$/.exec(timestamp ?? "");
@@ -1257,6 +1295,10 @@ function unixOf(timestamp) {
 }
 
 const roundOf = (e) => `${e.strSeason}|${e.intRound}`;
+
+/** The event's round as part of a request, or "" if it has none. */
+const roundQuery = (e) =>
+  /^[\w-]{1,20}$/.test(e.strSeason ?? "") && /^\d{1,5}$/.test(e.intRound ?? "") ? `r=${e.intRound}&s=${e.strSeason}` : "";
 
 /**
  * Events as rows for the calendar. While a time isn't known, TheSportsDB says
@@ -1314,12 +1356,12 @@ async function findGames(ask, id, today) {
   for (let i = 0; i < SYNC_DAYS; i++) {
     for (const e of eventsOf(await ask(`eventsday.php?d=${dayOf(today + i * DAY_SECS)}&l=${id}`), id)) {
       found.set(String(e.idEvent), e);
-      if (/^[\w-]{1,20}$/.test(e.strSeason ?? "") && /^\d{1,5}$/.test(e.intRound ?? "")) rounds.add(roundOf(e));
+      const round = roundQuery(e);
+      if (round) rounds.add(round);
     }
   }
   for (const round of [...rounds].slice(0, MAX_ROUNDS)) {
-    const [season, number] = round.split("|");
-    for (const e of eventsOf(await ask(`eventsround.php?id=${id}&r=${number}&s=${season}`), id)) found.set(String(e.idEvent), e);
+    for (const e of eventsOf(await ask(`eventsround.php?id=${id}&${round}`), id)) found.set(String(e.idEvent), e);
   }
   return gamesOf([...found.values()])
     .filter((g) => g.start >= today && g.start < today + (SYNC_DAYS + 2) * DAY_SECS)
@@ -1327,16 +1369,18 @@ async function findGames(ask, id, today) {
 }
 
 /** Gets a league's games again; if that fails, it keeps the ones it has. */
-async function syncLeague(db, site, id) {
+async function syncLeague(db, site, id, waits = 0) {
   const t = now();
   const today = t - (t % DAY_SECS);
   const known = await db.prepare("UPDATE calendar_leagues SET tried = ?2 WHERE id = ?1 RETURNING id").bind(id, t).first();
   if (!known) return { error: CALENDAR.noLeague };
   let games;
   try {
-    games = await findGames(sportsDb(site), id, today);
+    games = await findGames(sportsDb(site, waits), id, today);
+    kept.clear();
   } catch (e) {
     const ours = e instanceof SportsDbError;
+    if (!e.retryAfter) kept.clear();
     if (!ours) console.error(e);
     const error = ours ? e.message : "Something went wrong.";
     await db.batch([db.prepare("UPDATE calendar_leagues SET error = ?2 WHERE id = ?1").bind(id, error), bump(db)]);
@@ -1371,11 +1415,8 @@ async function syncLeague(db, site, id) {
   return { games: games.length };
 }
 
-/** "Update now" for one league. */
+/** "Update now" for one league. After "too many requests" the page counts down and asks again. */
 async function syncNow(db, site, id, ctx) {
-  // The page counts down and asks again, rather than waiting here.
-  const wait = site[KEY_SETTING] ? 0 : waitFor(SYNC_DAYS + 1);
-  if (wait > 0) return json({ error: "Waiting for TheSportsDB's limit per minute.", retry_after: Math.ceil(wait / 1000) }, 429);
   const work = syncLeague(db, site, id);
   // Finish even if the page is closed meanwhile.
   ctx?.waitUntil(work.catch(() => undefined));
@@ -1403,7 +1444,7 @@ async function nightly(time, env) {
       )
       .bind(night, Math.floor(time / 1000) - 5 * 60)
       .first();
-    if (next) await syncLeague(db, site, next.id);
+    if (next) await syncLeague(db, site, next.id, 1);
   } catch (e) {
     if (!tablesMissing(e)) throw e;
   }

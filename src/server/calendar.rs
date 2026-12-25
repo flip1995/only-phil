@@ -32,6 +32,7 @@ pub fn routes() -> Router<AppState> {
             post(set_teams).delete(delete_league),
         )
         .route("/api/calendar/leagues/{id}/sync", post(sync))
+        .route("/api/calendar/leagues/{id}/teams", post(league_teams))
         .route("/api/calendar/key", post(set_key))
 }
 
@@ -137,6 +138,10 @@ async fn delete_league(State(state): State<AppState>, Path(id): Path<String>) ->
 
 async fn sync(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     passed_on(calendar::sync(&state.game.db(), &site(&state), &id).await)
+}
+
+async fn league_teams(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    passed_on(calendar::league_teams(&state.game.db(), &site(&state), &id).await)
 }
 
 #[derive(Deserialize)]

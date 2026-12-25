@@ -44,6 +44,34 @@ test("local times around clock changes", () => {
   assert.ok(Number.isFinite(instant("2027-01-01", "12:00", "Not/AZone")));
 });
 
+test("games of a whole league at the same time are one conference", () => {
+  const all = { conference: 1 };
+  const games = [
+    game("a", "2027-01-09T14:30:00Z", all),
+    game("b", "2027-01-09T14:30:00Z", all),
+    game("c", "2027-01-09T17:30:00Z", all),
+    game("other league", "2027-01-09T14:30:00Z", { ...all, league: "M" }),
+    game("one team's", "2027-01-09T14:30:00Z"),
+    game("off", "2027-01-09T14:30:00Z", { ...all, status: "postponed" as const }),
+    game("hidden", "2027-01-09T14:30:00Z", { ...all, hidden: 1 }),
+    game("open 1", "2027-01-10T00:00:00Z", { ...all, day: "2027-01-10" }),
+    game("open 2", "2027-01-10T00:00:00Z", { ...all, day: "2027-01-10" }),
+  ];
+  const now = "2027-01-08T12:00:00Z";
+  assert.deepEqual(shown({ games }, now).sort(), [
+    "2027-01-09: Conference@2027-01-09T14:30",
+    "2027-01-09: c@2027-01-09T17:30",
+    "2027-01-09: hidden@2027-01-09T14:30",
+    "2027-01-09: off@2027-01-09T14:30",
+    "2027-01-09: one team's@2027-01-09T14:30",
+    "2027-01-09: other league@2027-01-09T14:30",
+    "2027-01-10: Conference@open",
+  ]);
+  const items = itemsByDay({ entries: [], games, free_days: [] }, at(now), BERLIN).get("2027-01-09")!;
+  assert.deepEqual(items.find((i) => i.games)!.games!.map((g) => g.id), ["a", "b"]);
+  assert.deepEqual(shown({ games, free_days: ["2027-01-09", "2027-01-10"] }, now), []);
+});
+
 test("repeats keep their local time and end", () => {
   const weekly = entry({ day: "2027-03-15", repeat: "weekly" });
   assert.deepEqual(shown({ entries: [weekly] }, "2027-03-24T12:00:00Z"), [

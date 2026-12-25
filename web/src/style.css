@@ -1578,6 +1578,15 @@ a.button:hover {
   color: var(--muted);
 }
 
+.cal-item details {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.cal-item summary {
+  cursor: pointer;
+}
+
 .cal-item .cal-status {
   color: #c9a227;
 }

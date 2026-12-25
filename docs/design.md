@@ -268,10 +268,18 @@ the whole round is at 00:00. Any failure keeps the league's games and is shown.
 Answers are untrusted: size limit, timeout, no redirects, checked ids, cut
 texts, and the pages only ever insert them as text.
 
-**Limits.** The free key was cut off after about 10 requests in a minute, so the
-Worker stays at 9 per 62 seconds. An update usually needs 8 or 9 and at most 13;
-beyond 9 it waits. **Update now** gets told how long to wait instead of starting
-too early, and the page counts down. Cloudflare's free plan allows 50 requests and 10 ms of CPU
+**Teams and conferences.** The team picker shows everybody who plays in the
+league's last and next round (`eventspastleague.php`, `eventsnextleague.php`,
+`eventsround.php`). With all teams, the pages show games of one league that
+start at the same time as one entry; stored they stay single games. Teams picked
+in addition keep their own entries (`teams` is then `["", "Team"]`: "" is part
+of every name, so it matches every game).
+
+**Limits.** The free key was cut off after about 10 requests in a minute; an
+update usually needs 8 or 9 and at most 13. The Worker doesn't wait beforehand:
+when TheSportsDB refuses, it keeps the answers it has for 5 minutes, the page
+counts down a minute and the next try goes on from there. The nightly run waits
+by itself, once. Cloudflare's free plan allows 50 requests and 10 ms of CPU
 time per run. So each nightly run (every 3 minutes for an hour) updates one
 league: the one waiting longest, then failed ones again. 20 runs for at most 12
 leagues leave room for that.

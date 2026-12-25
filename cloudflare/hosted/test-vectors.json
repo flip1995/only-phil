@@ -116,18 +116,21 @@
       { "in": { "title": "x", "day": "2027-01-02", "time": "12:00", "zone": "UTC", "repeat": "daily", "until": "2027-01-01" }, "error": "The repeat ends before it starts." }
     ],
     "teams": [
-      { "in": [" Red  Team", "red team", "", "Blue"], "ok": ["Red Team", "Blue"] },
+      { "in": [" Red  Team", "red team", "", "Blue"], "ok": ["", "Red Team", "Blue"] },
+      { "in": ["Red", " "], "ok": ["Red"] },
+      { "in": [""], "ok": [] },
       { "in": [], "ok": [] }
     ],
     "matching": {
-      "_about": "Which of these games (home, away) a list of teams picks.",
+      "_about": "Which of these games (home, away) a list of teams picks (\"\": all teams), and which of them can be in a conference.",
       "games": [["Red Team", "Blue Team"], ["Blue Team II", "Green"], ["", ""]],
       "cases": [
-        { "teams": [], "ok": [0, 1, 2] },
-        { "teams": ["blue team"], "ok": [0, 1] },
-        { "teams": ["Red"], "ok": [0] },
-        { "teams": ["Green", "Red Team"], "ok": [0, 1] },
-        { "teams": ["%"], "ok": [] }
+        { "teams": [], "ok": [0, 1, 2], "conference": [0, 1, 2] },
+        { "teams": ["blue team"], "ok": [0, 1], "conference": [] },
+        { "teams": ["Red"], "ok": [0], "conference": [] },
+        { "teams": ["", "red"], "ok": [0, 1, 2], "conference": [1, 2] },
+        { "teams": ["Green", "Red Team"], "ok": [0, 1], "conference": [] },
+        { "teams": ["%"], "ok": [], "conference": [] }
       ]
     }
   }

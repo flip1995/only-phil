@@ -330,12 +330,13 @@ Under **Calendar** in the control panel (and on the
   first, then the last). Games on these days don't show, your own entries do.
 - **Leagues** (needs [hosting](#optional-hosting-on-cloudflare-pc-can-be-off)):
   find the league on thesportsdb.com, paste its address, and pick the teams you
-  stream, or none for every game. The games are looked up every night between
+  stream, or **All teams**. With all teams, games at the same time become one
+  entry, the conference; teams you pick as well keep their own entries. The games are looked up every night between
   3 and 4 (UTC), with your PC on or off, or with **Update now**. Click a game to
   hide it or change its title or time; updates keep your changes.
 
 You can add up to 12 leagues. TheSportsDB's free access allows only a few
-requests a minute, so **Update now** takes about a minute per league. Leagues
+requests a minute, so **Update now** may pause for a minute between leagues. Leagues
 without match days there (mostly those with games every day) show at most 3
 games per day.
 

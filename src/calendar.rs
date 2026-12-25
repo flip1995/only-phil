@@ -142,7 +142,8 @@ fn league_id(raw: &str) -> Result<String, String> {
         .ok_or_else(bad)
 }
 
-/// Team names, cleaned, without doubles.
+/// Team names, cleaned, without doubles. "" (part of every name) is "All
+/// teams"; so is an empty list.
 fn clean_teams(raw: &[String]) -> Result<Vec<String>, String> {
     let mut teams: Vec<String> = Vec::new();
     for team in raw {
@@ -154,9 +155,13 @@ fn clean_teams(raw: &[String]) -> Result<Vec<String>, String> {
             teams.push(team);
         }
     }
-    (teams.len() <= MAX_TEAMS)
-        .then_some(teams)
-        .ok_or_else(|| BAD_TEAMS.into())
+    if teams.len() > MAX_TEAMS {
+        return Err(BAD_TEAMS.into());
+    }
+    if !teams.is_empty() && raw.iter().any(String::is_empty) {
+        teams.insert(0, String::new());
+    }
+    Ok(teams)
 }
 
 /// One of Phil's own entries, as sent by the page.
@@ -225,6 +230,13 @@ fn day_before(now: u64, days: u64) -> String {
 
 const ENTRIES: &str = "SELECT id, title, note, day, time, zone, repeat, until \
      FROM calendar_entries ORDER BY day, time, id";
+/// 1: shown because of "All teams", not for a picked team. Such games at the
+/// same time become one entry, the conference (web/src/calendar-days.ts).
+const CONFERENCE: &str = "(SELECT (l.teams = '[]' OR EXISTS (SELECT 1 FROM json_each(l.teams) WHERE value = '')) \
+       AND NOT EXISTS (SELECT 1 FROM json_each(l.teams) t WHERE t.value <> '' \
+         AND (instr(lower(g.home), lower(t.value)) > 0 OR instr(lower(g.away), lower(t.value)) > 0)) \
+       FROM calendar_games g JOIN calendar_leagues l ON l.id = g.league_id \
+       WHERE g.id = calendar_shown.id) AS conference";
 const FREE_DAYS: &str = "SELECT day FROM calendar_free_days WHERE day >= ?1 ORDER BY day";
 
 fn days(rows: &[Row]) -> Vec<String> {
@@ -244,9 +256,13 @@ pub async fn for_friends(db: &Db) -> Result<Value, DbError> {
         .query(vec![
             sql!(ENTRIES),
             sql!(
-                "SELECT id, league, title, start, day, status FROM calendar_shown \
+                format!(
+                    "SELECT id, league, title, start, day, status, \
+                 {CONFERENCE} \
+                 FROM calendar_shown \
                  WHERE hidden = 0 AND start >= CAST(?1 AS INTEGER) AND start < CAST(?2 AS INTEGER) \
-                 ORDER BY start, title",
+                 ORDER BY start, title"
+                ),
                 from,
                 to
             ),
@@ -283,9 +299,10 @@ pub async fn for_phil(db: &Db) -> Result<Value, DbError> {
         .query(vec![
             sql!(ENTRIES),
             sql!(
-                "SELECT id, league_id, league, title, start, day, status, hidden, found_title, found_start, found_day \
+                format!("SELECT id, league_id, league, title, start, day, status, hidden, found_title, found_start, found_day, \
+                 {CONFERENCE} \
                  FROM calendar_shown \
-                 WHERE start >= CAST(?1 AS INTEGER) AND start < CAST(?2 AS INTEGER) ORDER BY start, title",
+                 WHERE start >= CAST(?1 AS INTEGER) AND start < CAST(?2 AS INTEGER) ORDER BY start, title"),
                 from,
                 to
             ),
@@ -570,6 +587,14 @@ pub async fn sync(db: &Db, site: &str, id: &str) -> Answer {
     ask_worker(db, site, json!({ "do": "sync", "league": id })).await
 }
 
+/// Names all teams of a league.
+pub async fn league_teams(db: &Db, site: &str, id: &str) -> Answer {
+    if !is_id(id) {
+        return problem(400, NO_LEAGUE);
+    }
+    ask_worker(db, site, json!({ "do": "teams", "league": id })).await
+}
+
 pub async fn add_league(db: &Db, site: &str, link: &str, teams: &[String]) -> Answer {
     let teams = match clean_teams(teams) {
         Ok(teams) => teams,
@@ -705,6 +730,13 @@ mod tests {
                 .map(|id| id.parse().unwrap())
                 .collect();
             assert_eq!(json!(got), case["ok"], "{case}");
+            let friends = for_friends(&db).await.unwrap();
+            let conference = friends["games"].as_array().unwrap().iter();
+            let conference: Vec<u64> = conference
+                .filter(|g| g["conference"] == 1)
+                .map(|g| g["id"].as_str().unwrap().parse().unwrap())
+                .collect();
+            assert_eq!(json!(conference), case["conference"], "{case}");
         }
     }
 
