@@ -48,6 +48,7 @@ Viewers control their own layout. The streamer controls what is streamed.
 | `src/db/` | Storage: schema and migrations (`schema.rs`, `schema/*.sql`), local SQLite (`local.rs`), D1 REST client (`d1.rs`), reading data and turning changes into SQL, table copy (`store.rs`) |
 | `src/hosted/` | Hosted mode: sync with D1, Wrapped copy for the Worker, setup and back to local (`mod.rs`), Cloudflare API (`cloudflare.rs`), the Worker script with the pages built in (`worker.rs`) |
 | `cloudflare/hosted/` | The hosted-mode Worker (`worker.js`), its Miniflare tests and the rules shared with Rust (`test-vectors.json`) |
+| `src/calendar.rs`, `src/server/calendar.rs` | The stream calendar: rules, reading and changing it, asking the Worker; its control panel API |
 | `src/media/` | Stream registry, quality settings and layers |
 | `src/server/viewer.rs` | Viewer page, login, signaling WebSocket |
 | `src/server/control.rs` | Control panel API |
@@ -70,6 +71,7 @@ Viewers control their own layout. The streamer controls what is streamed.
 | `web/src/login.ts`, `web/src/wrapped.ts` | Shared login form (viewer password, optional account); the Wrapped slideshow |
 | `web/src/stats.ts` | The viewer's Stats panel (D key): connection and frame numbers from `getStats()`, JSON export |
 | `web/src/game.ts`, `web/src/dashboard-game.ts` | Account menu, prediction cards and toasts; the control panel's Predictions and Users |
+| `web/src/calendar-days.ts`, `calendar.ts`, `calendar-admin.ts` | The calendar: which entry is on which day (no DOM), the week view and the friends' calendar, Phil's section for the control panel and the admin page |
 | `web/src/admin.ts`, `web/src/game-lists.ts` | The online admin page; the lists of accounts, gifts and predictions it shares with the control panel |
 
 ## Signaling
@@ -199,9 +201,13 @@ in step with its settings; the password hash it only writes when it is changed
 on the PC, because the admin page can change it too. If D1 can't be reached at
 start, the PC uses its copy from the last run (`hosted-cache.json`).
 
+The Worker also has a cron trigger (`*/3 3 * * *`, set at every upload) for the
+[calendar](#calendar). If that can't be set, the rest works without it.
+
 Back to local copies every table from D1 into the local file, sets
 `site.active = 0` in D1 and switches over without a restart. `access_team` and
-`access_aud` (below) belong to D1 and are never copied or cleared.
+`access_aud` (below) and `sportsdb_key` belong to D1 and are never copied or
+cleared.
 
 **Admin page.** The Worker answers `/admin` and `/admin/api/*` itself, with the
 PC on or off; none of it reaches the PC, and neither the Worker nor the viewer
@@ -216,8 +222,8 @@ and asked for again when a token names an unknown one, at most every 30
 seconds. Changes must be JSON with the site's own `Origin`, as Access's cookie
 also comes along with requests from other websites.
 
-It does what the control panel does for accounts, points, password links and
-the viewer password, and only reads gifts and predictions. Each change is one
+It does what the control panel does for accounts, points, password links, the
+calendar and the viewer password, and only reads gifts and predictions. Each change is one
 D1 transaction with a `worker_changes` bump. Points leave a notice, so the
 friend sees it now or on the next visit. A running PC takes changes over at its
 next poll: pages of deleted accounts are logged out (their bets stay in the
@@ -227,6 +233,59 @@ page and ends logins made on the PC with the old one meanwhile. Until then
 points that were just taken away. The PC writes only the columns it changed
 and adds logins and password links only for accounts that still exist, so it
 never undoes a change from the admin page.
+
+## Calendar
+
+What Phil streams this week and next week. The tables (`002_calendar.sql`) hold
+his own entries, stream-free days, leagues, the games found in them, and his
+changes to games in a table of their own, so an update never touches them. The
+view `calendar_shown` joins these and filters by team, so Rust and the Worker
+only select from it. The control panel (`/api/calendar…`) and the admin page
+(`/admin/api/calendar…`) offer the same requests; friends get
+`GET /api/calendar` after the viewer login, from the PC or the Worker, without
+hidden games.
+
+The browser works out the days, in the visitor's time zone: Monday to Sunday,
+entries up to 7 days ahead, past ones until their week ends. Own entries are
+stored as local day and time plus IANA time zone, so a weekly entry keeps its
+time when clocks change. Stream-free days are plain dates; games on them are
+left out.
+
+Calendar changes on the PC go to the database at once instead of into the
+queue, so the page shows what is really stored. Hosted, the PC keeps the
+friends' calendar for a minute, or until it or the Worker changed something.
+
+**Games** come from TheSportsDB's v1 API. There is no code for a certain league
+or sport. Only the Worker asks: nightly it works without the PC, and friends'
+browsers never contact another site. The free key returns at most 3 games per
+day but whole rounds, so an update asks `eventsday.php` for 7 days, collects the
+seasons and rounds seen there (at most 6), asks `eventsround.php` for each and
+keeps the games from today on. Games that moved away or disappeared are deleted,
+earlier ones stay. Round `0` means "no rounds"; it has only the season's first
+games, so such leagues get 3 games per day. A time of 00:00 UTC can be real or
+mean "not known yet": it counts as open if there's no local time with it or if
+the whole round is at 00:00. Any failure keeps the league's games and is shown.
+Answers are untrusted: size limit, timeout, no redirects, checked ids, cut
+texts, and the pages only ever insert them as text.
+
+**Limits.** The free key was cut off after about 10 requests in a minute, so the
+Worker stays at 9 per 62 seconds. An update usually needs 8 or 9 and at most 13;
+beyond 9 it waits. **Update now** gets told how long to wait instead of starting
+too early, and the page counts down. Cloudflare's free plan allows 50 requests and 10 ms of CPU
+time per run. So each nightly run (every 3 minutes for an hour) updates one
+league: the one waiting longest, then failed ones again. 20 runs for at most 12
+leagues leave room for that.
+
+**The PC's "Update now".** The control panel can't log in to Access, so it uses
+`POST /api/calendar/run`, which the Worker answers itself. The PC first stores
+the hash of a random one-time ticket in D1 (`calendar_tickets`) and sends the
+ticket along; the Worker deletes the row, which works once and for 5 minutes.
+Only someone who can write to D1 can make a ticket, so there is no lasting
+secret to keep, and it only allows looking up or updating a league.
+
+An own API key is `site.sportsdb_key`. It's part of the request's URL, so no
+error text contains the URL. It never goes to a browser, into the PC's copy of
+the data or into the local database.
 
 ## Control panel safety
 

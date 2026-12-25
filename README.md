@@ -65,9 +65,13 @@ notice. You can't take a gift back; Phil sees every gift.
 looks back at Phil's year: hours streamed, top streams, peak night, who watched
 the most. Logged in to your account, you also see your own year and points.
 
+**Calendar.** While nothing streams, the page shows what Phil plans to stream
+this week and next week, up to 7 days ahead, in your time zone. During a stream,
+**Calendar** at the top opens it beside the streams.
+
 **While Phil's PC is off** (only if Phil set up [hosting](#optional-hosting-on-cloudflare-pc-can-be-off)),
 the page still lets you log in, create an account, gift points and see your
-points, predictions and Wrapped. Gifts you got meanwhile show up as a notice
+points, predictions, the calendar and Wrapped. Gifts you got meanwhile show up as a notice
 the next time you visit.
 
 ---
@@ -315,6 +319,26 @@ The **Traffic this month** box shows your usage. Cloudflare reports it a few
 minutes late. As a second safety net, set a budget alert in Cloudflare under
 **Manage Account → Billing → Billable Usage**.
 
+### Calendar
+
+Under **Calendar** in the control panel (and on the
+[admin page](#optional-admin-page-on-the-web)) you plan what your friends see:
+
+- **+ Entry** adds your own: title, day, time, an optional note, and if you like
+  every day or every week. Click an entry to change or delete it.
+- **Stream-free days:** click a day, or drag over several (on a phone: tap the
+  first, then the last). Games on these days don't show, your own entries do.
+- **Leagues** (needs [hosting](#optional-hosting-on-cloudflare-pc-can-be-off)):
+  find the league on thesportsdb.com, paste its address, and pick the teams you
+  stream, or none for every game. The games are looked up every night between
+  3 and 4 (UTC), with your PC on or off, or with **Update now**. Click a game to
+  hide it or change its title or time; updates keep your changes.
+
+You can add up to 12 leagues. TheSportsDB's free access allows only a few
+requests a minute, so **Update now** takes about a minute per league. Leagues
+without match days there (mostly those with games every day) show at most 3
+games per day.
+
 ### Optional: hosting on Cloudflare (PC can be off)
 
 Your friends' accounts, points, gifts and Wrapped normally live on your PC, so
@@ -328,7 +352,7 @@ through. While it's off, the site still lets friends:
 - log in with the viewer password, create an account or log in to it,
   set a new password with a password link;
 - gift points (the friend gets a notice on their next visit);
-- see their points, the open predictions (no betting) and Wrapped.
+- see their points, the open predictions (no betting), the calendar and Wrapped.
 
 **Set up** (Cloudflare Tunnel; about 5 minutes):
 
@@ -353,6 +377,8 @@ is switched to the new Worker; you can delete the old Worker afterwards. When
 you update only-phil, it uploads the matching Worker by itself on the next
 start.
 
+It also sets the nightly update of the [calendar](#calendar)'s games.
+
 **Back to local:** **Back to local** under **Hosting** copies everything from
 D1 to `only-phil.sqlite` and keeps the data on your PC again. The Worker stays,
 but only shows the "PC is off" page. You can set up hosting again any time.
@@ -372,7 +398,8 @@ copy and sends the changes once D1 is back.
 With [hosting](#optional-hosting-on-cloudflare-pc-can-be-off), your site also
 has an admin page at `/admin` that works with your PC on or off: see and delete
 accounts, choose who may start predictions, make password links, give or take
-points, read the gifts and predictions, and change the viewer password. A
+points, read the gifts and predictions, plan the [calendar](#calendar), and
+change the viewer password. A
 running only-phil takes over changes within about 30 seconds. Streams and all
 other settings stay in the control panel.
 
@@ -454,6 +481,8 @@ right now", and the page reloads by itself every 30 seconds.
 | only-phil shows "couldn't start" | The message names the problem and the settings file. A damaged settings file is renamed to `settings.toml.broken`, and only-phil starts with default settings. |
 | "Too many attempts, try again in …" on the login page | Someone entered a wrong password 5 times. Wait the time shown, then use the right password. |
 | `/admin` says "Not logged in with Cloudflare Access" | Access doesn't cover the page, or the team name or AUD tag in D1 is another one. Check steps 2, 4 and 5 of the [admin page](#optional-admin-page-on-the-web). |
+| A league says "The last update failed" | It keeps the games it had, and the next night tries again. With "too many requests", wait a few minutes before **Update now**. |
+| The calendar's games don't update at night | In Cloudflare, open the Worker `only-phil` → **Settings** → **Trigger Events**: there should be a Cron Trigger `*/3 3 * * *`. **Update the site Worker** under **Hosting** sets it again and says why if it can't. |
 | **Hosting** says it can't reach D1 | Check your internet. only-phil keeps the changes and sends them once D1 answers. If it says the token lacks permissions, create a new token with the four permissions above and set up hosting again. |
 
 ### Self-test
@@ -493,8 +522,10 @@ The hosted-mode Worker has its own tests in the Workers runtime (Miniflare):
 cd cloudflare/hosted && npm ci && npm test
 ```
 
+The calendar's day and time zone rules have some too: `npm test` in `web/`.
+
 Rules that exist in both Rust and the Worker (names, passwords, gifts, the
-messages) are checked against the same cases in
+calendar, the messages) are checked against the same cases in
 `cloudflare/hosted/test-vectors.json`.
 
 CI (GitHub Actions, Windows) checks formatting, runs clippy and the tests
