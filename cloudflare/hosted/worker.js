@@ -873,6 +873,8 @@ const CALENDAR = {
 
 /** Control characters removed, single spaces, at most `max` characters. */
 function cleanText(raw, max) {
+  // Most texts are clean; the rest below takes much longer.
+  if (typeof raw === "string" && raw.length <= max && /^[!-~]+(?: [!-~]+)*$/.test(raw)) return raw;
   const text = String(raw ?? "")
     .replace(/\p{White_Space}/gu, " ")
     .replace(/\p{Cc}/gu, "")
@@ -1187,7 +1189,8 @@ async function askSportsDb(work) {
  * TheSportsDB's answers, for a few minutes: a try after "too many requests"
  * goes on where the last one stopped, and an update uses what the look-up or
  * the team list just got. In Cloudflare's cache, as a Worker's memory can be
- * gone by the next request. Without the API key.
+ * gone by the next request. Without the API key. The nightly run goes without:
+ * it waits by itself, and has little CPU time for many requests.
  */
 const kept = {
   key: (path) => `${SPORTSDB}/${path}`,
@@ -1219,10 +1222,11 @@ const kept = {
 
 /** Asks TheSportsDB, one request at a time and not too quickly; `waits`: how often it may wait for the limit. */
 function sportsDb(site, waits = 0) {
+  const keeps = !waits;
   const own = site[KEY_SETTING];
   let last = 0;
   const ask = async (path) => {
-    const before = await kept.get(path);
+    const before = keeps ? await kept.get(path) : null;
     if (before !== null) {
       ask.answered.add(path);
       return JSON.parse(before);
@@ -1259,7 +1263,7 @@ function sportsDb(site, waits = 0) {
     try {
       const data = JSON.parse(text);
       if (data && typeof data === "object") {
-        await kept.set(path, text);
+        if (keeps) await kept.set(path, text);
         ask.answered.add(path);
         return data;
       }
@@ -1443,10 +1447,10 @@ async function syncLeague(db, site, id, waits = 0) {
   let games;
   try {
     games = await findGames(ask, id, today);
-    await kept.forget(ask.answered);
+    if (!waits) await kept.forget(ask.answered);
   } catch (e) {
     const ours = e instanceof SportsDbError;
-    if (!e.retryAfter) await kept.forget(ask.answered);
+    if (!waits && !e.retryAfter) await kept.forget(ask.answered);
     if (!ours) console.error(e);
     const error = ours ? e.message : "Something went wrong.";
     await db.batch([db.prepare("UPDATE calendar_leagues SET error = ?2 WHERE id = ?1").bind(id, error), bump(db)]);
