@@ -832,8 +832,12 @@ const FETCH_TIMEOUT_MS = 10000;
 const MAX_RESPONSE = 1000000;
 /** After "too many requests", wait this long if the answer doesn't say (seconds). */
 const BUSY_SECS = 60;
-/** A second of the nightly update's own waiting, at most twice per run (tests shorten it). */
+/** A second of the nightly update's own waiting (tests shorten it). */
 const NIGHT_SECOND_MS = 1000;
+/** How often a nightly run waits; with two minutes each, it ends before RUN_SECS. */
+const NIGHT_WAITS = 5;
+/** Cloudflare ends a scheduled run after this long. */
+const RUN_SECS = 15 * 60;
 const DAY_SECS = 24 * 3600;
 const MAX_LEAGUE_TEAMS = 200;
 const MAX_ROUNDS = 6;
@@ -1433,7 +1437,7 @@ async function findGames(ask, id, today) {
 async function syncLeague(db, site, id, waits = 0) {
   const t = now();
   const today = t - (t % DAY_SECS);
-  const known = await db.prepare("UPDATE calendar_leagues SET tried = ?2 WHERE id = ?1 RETURNING id").bind(id, t).first();
+  const known = await db.prepare("UPDATE calendar_leagues SET tried = ?2, error = '' WHERE id = ?1 RETURNING id").bind(id, t).first();
   if (!known) return { error: CALENDAR.noLeague };
   const ask = sportsDb(site, waits);
   let games;
@@ -1499,14 +1503,18 @@ async function nightly(time, env) {
   try {
     const site = await siteValues(db);
     if (site.active !== "1") return;
+    // Tried, but neither done nor failed: still running, or cut off long ago.
+    // Two at once would only take each other's requests.
     const next = await db
       .prepare(
-        `SELECT id FROM calendar_leagues WHERE tried < ?1 OR (error <> '' AND tried < ?2)
+        `SELECT id FROM calendar_leagues
+         WHERE (tried < ?1 OR (error <> '' AND tried < ?2) OR (error = '' AND synced < tried))
+           AND NOT EXISTS (SELECT 1 FROM calendar_leagues WHERE error = '' AND synced < tried AND tried > ?3)
          ORDER BY tried >= ?1, tried, id LIMIT 1`,
       )
-      .bind(night, Math.floor(time / 1000) - 5 * 60)
+      .bind(night, Math.floor(time / 1000) - 5 * 60, Math.floor(time / 1000) - RUN_SECS)
       .first();
-    if (next) await syncLeague(db, site, next.id, 2);
+    if (next) await syncLeague(db, site, next.id, NIGHT_WAITS);
   } catch (e) {
     if (!tablesMissing(e)) throw e;
   }

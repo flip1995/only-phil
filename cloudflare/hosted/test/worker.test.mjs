@@ -1098,8 +1098,15 @@ test("calendar: the nightly update takes one league per run", async () => {
     await db.prepare("UPDATE calendar_leagues SET tried = ?1").bind(night / 1000 + 60).run();
     assert.deepEqual(await run(10), ["78"], "another try later");
     assert.deepEqual(await run(70), ["77"], "the next night");
+    // 77 still waits for the limit: nobody else asks meanwhile, unless it was cut off.
+    const busy = (minute) => db.prepare("UPDATE calendar_leagues SET error = '', tried = ?1, synced = CASE id WHEN '77' THEN 0 ELSE ?1 END").bind(night / 1000 + minute * 60).run();
+    await busy(120);
+    assert.deepEqual(await run(123), [], "one at a time");
+    assert.deepEqual(await run(136), ["77"], "cut off");
+    await busy(120);
+    assert.deepEqual(await run(180), ["77"], "also the next night");
     await site("active", "0");
-    assert.deepEqual(await run(200), [], "hosting is off");
+    assert.deepEqual(await run(300), [], "hosting is off");
   } finally {
     await mf.dispose();
   }

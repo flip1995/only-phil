@@ -282,10 +282,13 @@ update needs 2 without games in these weeks, otherwise about 10 and at most 21.
 The Worker doesn't wait beforehand: when TheSportsDB refuses (for two minutes),
 it keeps the answers it has for 10 minutes in Cloudflare's cache, the page
 counts down and the next try goes on from there. The nightly run waits by
-itself, at most twice. Cloudflare's free plan allows 50 requests and 10 ms of
-CPU time per run. So each nightly run (every 3 minutes for an hour) updates one
-league: the one waiting longest, then failed ones again. 20 runs for at most 12
-leagues leave room for that.
+itself, up to 5 times (Cloudflare allows it 15 minutes). Cloudflare's free plan
+allows 50 requests and 10 ms of CPU time per run. So each nightly run (every 3
+minutes for an hour) updates one league: the one waiting longest, then failed
+ones again. A run does nothing while another league's update still runs, as they
+would take each other's requests. In a simulation, an hour is enough for 5
+leagues in their busiest weeks even with half the limit, and just for 12 with
+the full one; leagues left over come first the next night.
 
 **The PC's "Update".** The control panel can't log in to Access, so it uses
 `POST /api/calendar/run`, which the Worker answers itself. The PC first stores
