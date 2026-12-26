@@ -140,8 +140,13 @@ select:focus {
 }
 
 /* The viewer's bar floats over the streams, just below the first row of tab
-   headers, so it covers neither tabs nor tile controls. */
+   headers, so it covers neither tabs nor tile controls. Where it doesn't fit
+   (phones, or beside the calendar), its buttons wrap. */
 .toolbar.overlay {
+  width: max-content;
+  max-width: calc(100% - 16px);
+  flex-wrap: wrap;
+  justify-content: center;
   position: absolute;
   top: calc(var(--dv-tabs-and-actions-container-height, 35px) + 10px);
   left: 50%;
@@ -149,7 +154,7 @@ select:focus {
   z-index: 50;
   padding: 6px 10px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 22px;
   background: rgba(15, 17, 21, 0.82);
   backdrop-filter: blur(6px);
   white-space: nowrap;
@@ -1900,6 +1905,7 @@ button.cal-open:hover {
 
 .viewer.with-calendar .toolbar.overlay {
   left: calc((100% - var(--calendar-width)) / 2);
+  max-width: calc(100% - var(--calendar-width) - 16px);
 }
 
 @media (max-width: 900px) {
@@ -1918,6 +1924,7 @@ button.cal-open:hover {
 
   .viewer.with-calendar .toolbar.overlay {
     left: 50%;
+    max-width: calc(100% - 16px);
   }
 }
 
