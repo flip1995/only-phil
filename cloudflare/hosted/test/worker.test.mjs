@@ -1125,13 +1125,13 @@ test("calendar: asks at once, and goes on after the limit where it stopped", asy
   const { mf, db, pc, cal } = await calendarSetup();
   try {
     const answers = sportsDbWith([event(1, seconds() + 3600)]);
+    const all = 1 + daysLeft() + 1; // next game, days, round
     let left = 5;
     pc.sports = (url) => (left-- > 0 ? answers(url) : new Response("", { status: 429 }));
     const r = await cal("/leagues/77/sync", {});
-    assert.deepEqual([r.status, r.json.retry_after, r.json.answers, pc.asked.length], [429, 60, 5, 6]);
+    assert.deepEqual([r.status, r.json.retry_after, r.json.answers, r.json.total, pc.asked.length], [429, 60, 5, all, 6]);
     left = 100;
     assert.deepEqual((await cal("/leagues/77/sync", {})).json, { games: 1 });
-    const all = 1 + daysLeft() + 1; // next game, days, round
     assert.equal(pc.asked.length, all + 1, "only what was missing");
     await cal("/leagues/77/sync", {});
     assert.equal(pc.asked.length, 2 * all + 1, "a new update asks for everything");

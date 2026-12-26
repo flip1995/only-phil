@@ -35,6 +35,8 @@ class ApiError extends Error {
     readonly retryAfter = 0,
     /** What TheSportsDB answered already; the next try goes on from there. */
     readonly answers = 0,
+    /** Of about how many; 0: unknown. */
+    readonly total = 0,
   ) {
     super(message);
   }
@@ -160,7 +162,7 @@ export class CalendarSection {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new ApiError(data.error ?? `${response.status} ${response.statusText}`, data.retry_after, data.answers);
+    if (!response.ok) throw new ApiError(data.error ?? `${response.status} ${response.statusText}`, data.retry_after, data.answers, data.total);
     return data as T;
   }
 
@@ -584,7 +586,8 @@ export class CalendarSection {
       } catch (e) {
         if (!(e instanceof ApiError) || !e.retryAfter || tries >= 3) throw e;
         const text = el("span");
-        const got = e.answers ? ` ${e.answers} ${e.answers === 1 ? "answer is" : "answers are"} here already.` : "";
+        const of = e.total > e.answers ? ` of about ${e.total}` : "";
+        const got = e.answers ? ` ${e.answers}${of} ${e.answers === 1 && !of ? "answer is" : "answers are"} here already.` : "";
         const now = button("Retry now");
         show(el("span", { className: "cal-wait" }, text, now));
         let clicked = false;

@@ -1160,11 +1160,12 @@ async function runForPc(request, env, ctx) {
 
 /** A problem at TheSportsDB, in words that never contain the key. */
 class SportsDbError extends Error {
-  /** `answers`: how many there are already, for the next try. */
-  constructor(message, retryAfter = 0, answers = 0) {
+  /** `answers`: how many there are already, for the next try; `total`: of about how many (0: unknown). */
+  constructor(message, retryAfter = 0, answers = 0, total = 0) {
     super(message);
     this.retryAfter = retryAfter;
     this.answers = answers;
+    this.total = total;
   }
 }
 
@@ -1174,7 +1175,7 @@ async function askSportsDb(work) {
     return json(await work());
   } catch (e) {
     if (!(e instanceof SportsDbError)) throw e;
-    return e.retryAfter ? json({ error: e.message, retry_after: e.retryAfter, answers: e.answers }, 429) : json({ error: e.message }, 502);
+    return e.retryAfter ? json({ error: e.message, retry_after: e.retryAfter, answers: e.answers, total: e.total }, 429) : json({ error: e.message }, 502);
   }
 }
 
@@ -1246,7 +1247,7 @@ function sportsDb(site, waits = 0) {
         await new Promise((done) => setTimeout(done, secs * NIGHT_SECOND_MS));
         return ask(path);
       }
-      throw new SportsDbError("TheSportsDB gets too many requests right now.", secs, ask.answered.size);
+      throw new SportsDbError("TheSportsDB gets too many requests right now.", secs, ask.answered.size, ask.total());
     }
     if (response.status !== 200) {
       throw new SportsDbError(`TheSportsDB answered with an error (HTTP ${response.status})${own ? "; check your API key" : ""}.`);
@@ -1265,6 +1266,8 @@ function sportsDb(site, waits = 0) {
   };
   /** The paths that have an answer. */
   ask.answered = new Set();
+  /** About how many it takes, if whoever asks knows. */
+  ask.total = () => 0;
   return ask;
 }
 
@@ -1385,13 +1388,16 @@ function gamesOf(events) {
 async function findGames(ask, id, today) {
   const found = new Map();
   const rounds = new Set();
+  let inRound = 0;
   const add = async (events) => {
     for (const e of events) {
       found.set(String(e.idEvent), e);
       const round = roundQuery(e);
       if (!round || rounds.has(round) || rounds.size >= MAX_ROUNDS) continue;
       rounds.add(round);
+      inRound = 1;
       for (const r of eventsOf(await ask(`eventsround.php?id=${id}&${round}`), id)) found.set(String(r.idEvent), r);
+      inRound = 0;
     }
   };
   // The Monday after next week.
@@ -1400,12 +1406,23 @@ async function findGames(ask, id, today) {
   const coming = eventsOf(await ask(`eventsnextleague.php?id=${id}`), id);
   const [next] = gamesOf(coming);
   const from = next && next.start >= today ? next.start - (next.start % DAY_SECS) : today;
-  if (next && from < end) await add(coming);
-  for (let day = today; day < end; day += DAY_SECS) {
-    if (day > today && day < from) continue;
+  const needed = (day) => {
+    if (day > today && day < from) return false;
     const date = dayOf(day);
-    if ([...found.values()].filter((e) => e.dateEvent === date).length >= 3) continue;
-    await add(eventsOf(await ask(`eventsday.php?d=${date}&l=${id}`), id));
+    return [...found.values()].filter((e) => e.dateEvent === date).length < 3;
+  };
+  let left = today; // The first day not asked for yet.
+  // An estimate: a day can bring another round, and a round can spare days.
+  ask.total = () => {
+    let total = ask.answered.size + inRound;
+    for (let day = left; day < end; day += DAY_SECS) if (needed(day)) total++;
+    return total;
+  };
+  if (next && from < end) await add(coming);
+  while (left < end) {
+    const events = needed(left) ? eventsOf(await ask(`eventsday.php?d=${dayOf(left)}&l=${id}`), id) : [];
+    left += DAY_SECS;
+    await add(events);
   }
   return gamesOf([...found.values()])
     .filter((g) => g.start >= today && g.start < end + DAY_SECS)
@@ -1429,7 +1446,7 @@ async function syncLeague(db, site, id, waits = 0) {
     if (!ours) console.error(e);
     const error = ours ? e.message : "Something went wrong.";
     await db.batch([db.prepare("UPDATE calendar_leagues SET error = ?2 WHERE id = ?1").bind(id, error), bump(db)]);
-    return { error, retryAfter: e.retryAfter, answers: e.answers };
+    return { error, retryAfter: e.retryAfter, answers: e.answers, total: e.total };
   }
   const rows = JSON.stringify(games);
   await db.batch([
@@ -1465,9 +1482,9 @@ async function syncNow(db, site, id, ctx) {
   const work = syncLeague(db, site, id);
   // Finish even if the page is closed meanwhile.
   ctx?.waitUntil(work.catch(() => undefined));
-  const { error, retryAfter, answers, games } = await work;
+  const { error, retryAfter, answers, total, games } = await work;
   if (error === CALENDAR.noLeague) return json({ error }, 400);
-  if (error) return json({ error, ...(retryAfter ? { retry_after: retryAfter, answers } : {}) }, retryAfter ? 429 : 502);
+  if (error) return json({ error, ...(retryAfter ? { retry_after: retryAfter, answers, total } : {}) }, retryAfter ? 429 : 502);
   return json({ games });
 }
 
