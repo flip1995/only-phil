@@ -67,7 +67,7 @@ Needed once, for example for your own copy of the repository:
 1. In `docs/wrangler.jsonc`, set `pattern` and `zone_name` of both routes to your
    address and domain. The domain must be at Cloudflare. The `?` button and the
    links in the control panel use the address in `web/src/docs.ts`; the pages for
-   when the PC is off have it in `cloudflare/hosted/worker.js` and
+   when the PC is off have it in `cloudflare/hosted/src/pages.js` and
    `cloudflare/offline-page.js`.
 2. In Cloudflare, create an API token (**My Profile → API Tokens → Create
    Token → Create Custom Token**), limited to your account and domain:

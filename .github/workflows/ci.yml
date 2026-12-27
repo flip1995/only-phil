@@ -33,11 +33,11 @@ jobs:
       - run: cargo test --locked
 
       # The hosted-mode Worker, in Miniflare (the Workers runtime): its own
-      # tests, then the script exactly as only-phil uploads it.
+      # tests, then the modules exactly as only-phil uploads them.
       - name: Worker tests
         working-directory: cloudflare/hosted
         env:
-          ONLY_PHIL_WORKER_OUT: ${{ runner.temp }}/worker.js
+          ONLY_PHIL_WORKER_OUT: ${{ runner.temp }}/worker
         run: |
           cargo test --locked write_script -- --ignored
           npm ci

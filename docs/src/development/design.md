@@ -47,7 +47,7 @@ Viewers control their own layout. The streamer controls what is streamed.
 | `src/auth.rs` | Password hashing (PBKDF2), token hashes, viewer sessions |
 | `src/db/` | Storage: schema and migrations (`schema.rs`, `schema/*.sql`), local SQLite (`local.rs`), D1 REST client (`d1.rs`), reading data and turning changes into SQL, table copy (`store.rs`) |
 | `src/hosted/` | Hosted mode: sync with D1, Wrapped copy for the Worker, setup and back to local (`mod.rs`), Cloudflare API (`cloudflare.rs`), the Worker script with the pages built in (`worker.rs`) |
-| `cloudflare/hosted/` | The hosted-mode Worker (`worker.js`), its Miniflare tests and the rules shared with Rust (`test-vectors.json`) |
+| `cloudflare/hosted/` | The hosted-mode Worker (`src/`, one module per topic, `worker.js` first), its Miniflare tests and the rules shared with Rust (`test-vectors.json`) |
 | `src/calendar.rs`, `src/server/calendar.rs` | The stream calendar: rules, reading and changing it, asking the Worker; its control panel API |
 | `src/media/` | Stream registry, quality settings and layers |
 | `src/server/viewer.rs` | Viewer page, login, signaling WebSocket |
@@ -169,9 +169,9 @@ cancelling and refunding work any time. So the Worker never writes predictions.
 Optional (control panel → **Hosting**). Setup with an API token (D1 Edit,
 Workers Scripts Edit, Workers Routes Edit, Zone Read): find or create the D1
 database `only-phil`, run the migrations, copy all tables from the local file
-(or keep D1's data if the PC has none), upload the Worker `only-phil` (one
-module: `cloudflare/hosted/worker.js` with every friend-facing file of
-`web/dist` built in as base64, D1 bound as `DB`), and set the routes
+(or keep D1's data if the PC has none), upload the Worker `only-phil`
+(the modules in `cloudflare/hosted/src/`, with every friend-facing file of
+`web/dist` as base64 in a generated `build.js`, D1 bound as `DB`), and set the routes
 `host/*` → Worker and `host/api/ws*` → no Worker (the stream WebSocket goes
 straight to the PC). A Worker on the start page `host/` (the simple "PC is off" one,
 `cloudflare/offline-page.js`) would win there, so its route is pointed at the

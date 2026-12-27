@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac, generateKeyPairSync, pbkdf2Sync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Miniflare } from "miniflare";
+import { workerModules } from "./modules.mjs";
 
 const dir = new URL("..", import.meta.url);
 const vectors = JSON.parse(readFileSync(new URL("test-vectors.json", dir), "utf8"));
@@ -21,12 +22,15 @@ const assets = {
   "/admin.html": ["text/html", b64("<html>admin</html>")],
   "/assets/app.js": ["text/javascript", b64("console.log(1)")],
 };
-const script = readFileSync(new URL("worker.js", dir), "utf8")
-  .replace("const ASSETS = {};", `const ASSETS = ${JSON.stringify(assets)};`)
+const modules = workerModules({
+  build: `export const ASSETS = ${JSON.stringify(assets)};\nexport const VERSION = "test";\n`,
   // No waiting between requests to the pretend TheSportsDB.
-  .replace("const PACE_MS = 500;", "const PACE_MS = 0;")
-  .replace("const NIGHT_SECOND_MS = 1000;", "const NIGHT_SECOND_MS = 0;")
-  .replace("const FETCH_TIMEOUT_MS = 10000;", "const FETCH_TIMEOUT_MS = 300;");
+  sportsdb: (code) =>
+    code
+      .replace("const PACE_MS = 500;", "const PACE_MS = 0;")
+      .replace("const NIGHT_SECOND_MS = 1000;", "const NIGHT_SECOND_MS = 0;")
+      .replace("const FETCH_TIMEOUT_MS = 10000;", "const FETCH_TIMEOUT_MS = 300;"),
+});
 const SITE = "https://stream.example.com";
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
@@ -35,8 +39,7 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 async function setup({ active = true, calendar = true } = {}) {
   const pc = { on: false, seen: [], keys: [], certsStatus: 200, certsAsked: 0, sports: null, asked: [] };
   const mf = new Miniflare({
-    modules: true,
-    script,
+    modules,
     compatibilityDate: "2025-09-01",
     d1Databases: ["DB"],
     outboundService: async (request) => {

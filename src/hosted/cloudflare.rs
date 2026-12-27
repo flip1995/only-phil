@@ -173,28 +173,25 @@ impl Api {
     pub async fn upload_worker(
         &self,
         name: &str,
-        script: &str,
+        modules: Vec<super::worker::Module>,
         database_id: &str,
     ) -> Result<(), String> {
         let metadata = json!({
-            "main_module": "worker.js",
+            "main_module": super::worker::MAIN,
             "compatibility_date": "2025-09-01",
             "bindings": [{ "type": "d1", "name": "DB", "id": database_id }],
         });
-        let form = reqwest::multipart::Form::new()
-            .part(
-                "metadata",
-                reqwest::multipart::Part::text(metadata.to_string())
-                    .mime_str("application/json")
-                    .map_err(|e| e.to_string())?,
-            )
-            .part(
-                "worker.js",
-                reqwest::multipart::Part::text(script.to_owned())
-                    .file_name("worker.js")
-                    .mime_str("application/javascript+module")
-                    .map_err(|e| e.to_string())?,
-            );
+        let part = |text: String, mime: &str| {
+            reqwest::multipart::Part::text(text)
+                .mime_str(mime)
+                .map_err(|e| e.to_string())
+        };
+        let mut form = reqwest::multipart::Form::new()
+            .part("metadata", part(metadata.to_string(), "application/json")?);
+        for (file, code) in modules {
+            let code = part(code, "application/javascript+module")?.file_name(file);
+            form = form.part(file, code);
+        }
         self.call(
             self.http
                 .put(self.account_url(&format!("/workers/scripts/{name}")))
@@ -376,6 +373,7 @@ mod tests {
                     let text = String::from_utf8_lossy(&body);
                     assert!(text.contains("\"id\":\"db-1\""), "D1 binding");
                     assert!(text.contains("application/javascript+module"));
+                    assert!(text.contains("filename=\"build.js\""));
                     log(&c2, "upload".into());
                     Json(json!({"success": true, "result": {}}))
                 }),
@@ -422,9 +420,16 @@ mod tests {
             api.find_or_create_database("only-phil").await.unwrap(),
             "db-1"
         );
-        api.upload_worker("only-phil", "export default {}", "db-1")
-            .await
-            .unwrap();
+        api.upload_worker(
+            "only-phil",
+            vec![
+                ("worker.js", "export default {}".into()),
+                ("build.js", String::new()),
+            ],
+            "db-1",
+        )
+        .await
+        .unwrap();
         api.schedule_worker("only-phil", "0 3 * * *").await.unwrap();
         let zone = api.zone_for("stream.example.com").await.unwrap();
         assert_eq!(zone, "z1");

@@ -1,17 +1,17 @@
 // The script as only-phil uploads it (pages built in): it must load in the
 // Workers runtime and serve the real pages. Run with ONLY_PHIL_WORKER_OUT
-// pointing at a script written by `cargo test write_script -- --ignored`.
+// pointing at a folder written by `cargo test write_script -- --ignored`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Miniflare } from "miniflare";
+import { workerModules } from "./modules.mjs";
 
 const path = process.env.ONLY_PHIL_WORKER_OUT;
 
 test("the uploaded script serves the real pages", { skip: !path && "ONLY_PHIL_WORKER_OUT not set" }, async () => {
   const mf = new Miniflare({
-    modules: true,
-    script: readFileSync(path, "utf8"),
+    modules: workerModules({}, path),
     compatibilityDate: "2025-09-01",
     d1Databases: ["DB"],
     outboundService: () => new Response("down", { status: 530 }),
@@ -35,7 +35,7 @@ test("the uploaded script serves the real pages", { skip: !path && "ONLY_PHIL_WO
     // The admin page is in the script, but not without its login.
     assert.equal((await mf.dispatchFetch("https://stream.example.com/admin.html")).status, 404);
     assert.equal((await mf.dispatchFetch("https://stream.example.com/admin")).status, 503, "not set up");
-    assert.match(readFileSync(path, "utf8"), /"\/admin\.html":\[/);
+    assert.match(readFileSync(`${path}/build.js`, "utf8"), /"\/admin\.html":\[/);
   } finally {
     await mf.dispose();
   }

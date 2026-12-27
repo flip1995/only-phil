@@ -539,13 +539,14 @@ async fn deploy(
     hostname: &str,
     log: &mut Vec<String>,
 ) -> Result<(), String> {
-    let script = worker::script();
-    api.upload_worker(WORKER_NAME, &script, database_id)
+    let modules = worker::modules();
+    let size: usize = modules.iter().map(|(_, code)| code.len()).sum();
+    api.upload_worker(WORKER_NAME, modules, database_id)
         .await
         .map_err(|e| format!("Uploading the Worker: {e}"))?;
     log.push(format!(
         "Worker \"{WORKER_NAME}\" uploaded ({} KB).",
-        script.len() / 1024
+        size / 1024
     ));
     let zone = api
         .zone_for(hostname)
