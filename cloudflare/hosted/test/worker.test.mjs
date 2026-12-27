@@ -1054,7 +1054,8 @@ test("calendar: all teams of a league, also without games this week", async () =
     const [league] = (await cal("")).json.leagues;
     assert.equal(league.known_teams.length, 6);
     assert.ok(league.teams_at > 0);
-    pc.sports = sportsDbWith([event(9, seconds() + 3600)]);
+    // Today: the update still has the answer about the next game from above.
+    pc.sports = sportsDbWith([event(9, seconds())]);
     await cal("/leagues/77/sync", {});
     const after = (await cal("")).json.leagues[0];
     assert.equal(after.teams_at, league.teams_at, "an update leaves the list alone");
