@@ -48,12 +48,47 @@ mdbook build docs && node docs/check-links.mjs
 ```
 
 The page for friends is the part of `README.md` between the `ANCHOR` comments.
-On every push to `main`, GitHub Actions checks the links and publishes the book
-to `/docs` on the site, as its own Worker `only-phil-docs`
-(`docs/wrangler.jsonc`). That needs two secrets in the GitHub environment
-`docs`: `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN` with the permissions
-Account · Workers Scripts · Edit, Zone · Workers Routes · Edit and
-Zone · Zone · Read.
+### How it is published
+
+`.github/workflows/docs.yml` builds the book and checks its links on every pull
+request and every push to `main`. After a push to `main`, it also publishes the
+book to `/docs` on the site.
+
+The book is its own Worker, `only-phil-docs`, without code: Cloudflare only
+serves the built files. `docs/wrangler.jsonc` sets its name, the address and the
+path. Its routes `/docs` and `/docs/*` are more specific than the
+[site's Worker](design.md#hosted-mode) on `/*`, so they win, and the book works
+with the PC on or off.
+
+### Set up publishing
+
+Needed once, for example for your own copy of the repository:
+
+1. In `docs/wrangler.jsonc`, set `pattern` and `zone_name` of both routes to your
+   address and domain. The domain must be at Cloudflare. The `?` button and the
+   links in the control panel use the address in `web/src/docs.ts`; the pages for
+   when the PC is off have it in `cloudflare/hosted/worker.js` and
+   `cloudflare/offline-page.js`.
+2. In Cloudflare, create an API token (**My Profile → API Tokens → Create
+   Token → Create Custom Token**), limited to your account and domain:
+   - Account · **Workers Scripts** · Edit
+   - Zone · **Workers Routes** · Edit
+   - Zone · **Zone** · Read
+
+   Don't reuse the token for [hosting](../setup/hosting.md): that one can also
+   change the database.
+3. On GitHub, under **Settings → Environments**, create the environment `docs`.
+   Under **Deployment branches and tags**, allow only `main`, so no other branch
+   can use the token.
+4. Add the two secrets to it. Each command asks for the value:
+
+   ```sh
+   gh secret set CLOUDFLARE_API_TOKEN --env docs
+   gh secret set CLOUDFLARE_ACCOUNT_ID --env docs
+   ```
+
+The next push to `main` publishes the book. To publish again without a change,
+run the last **Docs** workflow again on GitHub.
 
 ## Releasing
 
