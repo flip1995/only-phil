@@ -24,6 +24,8 @@ const MODULES: &[(&str, &str)] = modules![
     "logins.js",
     "pages.js",
     "points.js",
+    "push.js",
+    "reminders.js",
     "rules.js",
     "sportsdb.js",
 ];

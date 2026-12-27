@@ -8,6 +8,9 @@
 // logging in, accounts, gifts, notices, predictions (read-only), the calendar
 // and Wrapped. No streams.
 //
+// Two schedules run it by itself: the nightly calendar update (sportsdb.js) and
+// the reminders before calendar entries (push.js).
+//
 // `/admin` is always answered here, with the PC on or off (admin.js), and so
 // are the calendar's questions to TheSportsDB (sportsdb.js).
 
@@ -29,6 +32,7 @@ import {
 } from "./logins.js";
 import { asset, offlineOnly, page } from "./pages.js";
 import { gift, predictionViews, takeNotices, wrapped } from "./points.js";
+import { pushApi, remind } from "./push.js";
 import { MESSAGES } from "./rules.js";
 import { nightly } from "./sportsdb.js";
 
@@ -51,7 +55,9 @@ export default {
     return handle(spare, env);
   },
   async scheduled(controller, env) {
-    await nightly(controller.scheduledTime, env);
+    // Every minute: reminders. The other schedule is the nightly update.
+    if (controller.cron === "* * * * *") await remind(env.DB);
+    else await nightly(controller.scheduledTime, env);
   },
 };
 
@@ -116,6 +122,10 @@ async function api(request, url, db, site) {
   if (method === "GET" && path === "/api/wrapped") return wrapped(db, site, url, account);
 
   if (!account) return json({ error: MESSAGES.logInFirst }, 401);
+  if (path === "/api/push" || path.startsWith("/api/push/")) {
+    const answer = await pushApi(db, method, path.slice("/api/push".length), body, cookies[SESSION_COOKIE], account);
+    if (answer) return answer;
+  }
   if (method === "POST" && path === "/api/account/gift") return gift(db, site, account, body);
   if (method === "GET" && path === "/api/accounts/names") {
     const { results } = await db.prepare("SELECT username FROM accounts WHERE name_key <> ?1 ORDER BY name_key").bind(account.name_key).all();

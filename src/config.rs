@@ -58,6 +58,8 @@ pub struct Settings {
     pub wrapped_collect: bool,
     /// Show friends a "Wrapped" button on the viewer page.
     pub wrapped_button: bool,
+    /// Send friends who want it a notification when streaming starts.
+    pub notify_live: bool,
     /// Names given to streams, newest first: the dashboard offers them
     /// again, so the same show keeps the same name (and adds up in Wrapped).
     pub stream_names: Vec<String>,
@@ -359,6 +361,7 @@ impl Default for Settings {
             browser_proxy: BrowserProxy::default(),
             wrapped_collect: true,
             wrapped_button: false,
+            notify_live: true,
             stream_names: Vec::new(),
             hosting: HostingSettings::default(),
         }
@@ -381,6 +384,7 @@ pub struct SettingsView {
     pub cloudflare: CloudflareView,
     pub wrapped_collect: bool,
     pub wrapped_button: bool,
+    pub notify_live: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -420,6 +424,7 @@ pub struct SettingsUpdate {
     pub cloudflare: Option<CloudflareUpdate>,
     pub wrapped_collect: Option<bool>,
     pub wrapped_button: Option<bool>,
+    pub notify_live: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -491,6 +496,7 @@ impl Settings {
             },
             wrapped_collect: self.wrapped_collect,
             wrapped_button: self.wrapped_button,
+            notify_live: self.notify_live,
         }
     }
 
@@ -543,7 +549,11 @@ impl Settings {
             cloudflare,
             wrapped_collect,
             wrapped_button,
+            notify_live,
         } = update;
+        if let Some(v) = notify_live {
+            self.notify_live = v;
+        }
         if let Some(v) = wrapped_collect {
             self.wrapped_collect = v;
         }

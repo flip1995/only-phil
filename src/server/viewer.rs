@@ -33,6 +33,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/ws", get(ws))
         .route("/api/wrapped", get(wrapped))
         .route("/api/calendar", get(calendar))
+        .route("/api/push", get(push_info).post(push_subscribe))
+        .route("/api/push/choices", post(push_choose))
+        .route("/api/push/off", post(push_off))
+        .route("/api/push/test", post(push_test))
         .route("/api/account", get(account))
         .route("/api/account/create", post(create_account))
         .route("/api/account/login", post(account_login))
@@ -233,6 +237,74 @@ async fn calendar(State(state): State<AppState>, headers: HeaderMap) -> Response
                 "The calendar isn't available right now.",
             )
         }
+    }
+}
+
+// ---------- Notifications ----------
+
+fn done(result: Result<(), String>) -> Response {
+    match result {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => fail(StatusCode::BAD_REQUEST, &e),
+    }
+}
+
+/// The asking browser, by its two logins: only friends with an account get
+/// notifications.
+fn push_browser(state: &AppState, headers: &HeaderMap) -> Result<crate::push::Browser, Response> {
+    let user = require_account(state, headers)?;
+    let hash = |token: Option<&str>| auth::token_hash(token.unwrap_or_default());
+    Ok(crate::push::Browser {
+        session: hash(session_token(headers)),
+        login: hash(cookie(headers, ACCOUNT_COOKIE)),
+        name_key: crate::game::accounts::fold(&user),
+    })
+}
+
+async fn push_info(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let browser = match push_browser(&state, &headers) {
+        Ok(browser) => browser,
+        Err(response) => return response,
+    };
+    match crate::push::info(&state.game.db(), &browser).await {
+        Ok(info) => Json(info).into_response(),
+        Err(e) => fail(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
+    }
+}
+
+async fn push_subscribe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<crate::push::Subscription>,
+) -> Response {
+    match push_browser(&state, &headers) {
+        Ok(browser) => done(crate::push::subscribe(&state.game.db(), req, &browser).await),
+        Err(response) => response,
+    }
+}
+
+async fn push_choose(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<crate::push::Choices>,
+) -> Response {
+    match push_browser(&state, &headers) {
+        Ok(browser) => done(crate::push::choose(&state.game.db(), req, &browser).await),
+        Err(response) => response,
+    }
+}
+
+async fn push_off(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match push_browser(&state, &headers) {
+        Ok(browser) => done(crate::push::unsubscribe(&state.game.db(), &browser).await),
+        Err(response) => response,
+    }
+}
+
+async fn push_test(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match push_browser(&state, &headers) {
+        Ok(browser) => done(crate::push::test(&state.game.db(), &browser).await),
+        Err(response) => response,
     }
 }
 

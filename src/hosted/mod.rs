@@ -39,6 +39,8 @@ pub const DATABASE_NAME: &str = "only-phil";
 /// When the Worker updates the calendar (UTC): one league per run, so 20
 /// chances a night for [`crate::calendar::MAX_LEAGUES`] leagues.
 const CALENDAR_CRON: &str = "*/3 3 * * *";
+/// When the Worker looks for reminders to send: every minute, a few each time.
+const REMINDER_CRON: &str = "* * * * *";
 
 /// How often the PC looks for the Worker's changes.
 const POLL: Duration = Duration::from_secs(30);
@@ -148,6 +150,7 @@ fn site_values(settings: &SettingsStore, hosted: bool) -> Vec<(&'static str, Str
     let s = settings.get();
     vec![
         ("tz", crate::platform::utc_offset_minutes().to_string()),
+        ("zone", crate::push::zone_name()),
         ("wrapped_collect", u8::from(s.wrapped_collect).to_string()),
         ("wrapped_button", u8::from(s.wrapped_button).to_string()),
     ]
@@ -558,11 +561,16 @@ async fn deploy(
         .map_err(|e| format!("Routes: {e}"))?;
     log.extend(notes);
     // The site works without it, so it doesn't fail the setup.
-    match api.schedule_worker(WORKER_NAME, CALENDAR_CRON).await {
-        Ok(()) => log.push("Nightly calendar update set.".into()),
+    match api
+        .schedule_worker(WORKER_NAME, &[CALENDAR_CRON, REMINDER_CRON])
+        .await
+    {
+        Ok(()) => log.push("Nightly calendar update and reminders set.".into()),
         Err(e) => {
-            tracing::warn!("couldn't set the nightly calendar update: {e}");
-            log.push(format!("The nightly calendar update couldn't be set: {e}"));
+            tracing::warn!("couldn't set the nightly calendar update and the reminders: {e}");
+            log.push(format!(
+                "The nightly calendar update and the reminders couldn't be set: {e}"
+            ));
         }
     }
     Ok(())

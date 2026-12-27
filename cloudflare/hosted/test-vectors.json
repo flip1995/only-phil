@@ -133,5 +133,141 @@
         { "teams": ["%"], "ok": [], "conference": [] }
       ]
     }
+  },
+  "push": {
+    "_about": "Notifications: src/push and the Worker (push.js, reminders.js).",
+    "encryption": {
+      "_about": "The example in RFC 8291, section 5.",
+      "text": "When I grow up, I want to be a watermelon",
+      "sender_private": "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw",
+      "sender_public": "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8",
+      "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+      "auth": "BTBZMqHH6r4Tts7J_aSIgg",
+      "salt": "DGv6ra1nlYgDCS1FRnbzlw",
+      "out": "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN"
+    },
+    "endpoints": [
+      { "in": "https://fcm.googleapis.com/fcm/send/abc:DEF-1_2", "ok": true },
+      { "in": "https://jmt17.google.com/fcm/send/abc", "ok": true },
+      { "in": "https://www.google.com/fcm/send/abc", "ok": false },
+      { "in": "https://updates.push.services.mozilla.com/wpush/v2/abc", "ok": true },
+      { "in": "https://web.push.apple.com/abc", "ok": true },
+      { "in": "https://wns2-par02p.notify.windows.com/w/?token=a%2fb", "ok": true },
+      { "in": "http://fcm.googleapis.com/fcm/send/abc", "ok": false },
+      { "in": "https://fcm.googleapis.com:8443/abc", "ok": false },
+      { "in": "https://fcm.googleapis.com", "ok": false },
+      { "in": "https://fcm.googleapis.com@192.168.1.1/abc", "ok": false },
+      { "in": "https://192.168.1.1/fcm.googleapis.com/", "ok": false },
+      { "in": "https://evilnotify.windows.com/abc", "ok": false },
+      { "in": "https://web.push.apple.com.example.com/abc", "ok": false },
+      { "in": "https://localhost/abc", "ok": false },
+      { "in": "https://fcm.googleapis.com/a b", "ok": false },
+      { "in": "", "ok": false }
+    ],
+    "reminders": [
+      {
+        "about": "the next 30 minutes, not later and not what already began",
+        "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": ["2027-01-08", "2027-01-10"],
+        "entries": [],
+        "games": [
+          { "league_id": "1", "league": "NFL", "title": "began", "start": "2027-01-09T17:00:00Z" },
+          { "league_id": "1", "league": "NFL", "title": "B vs C", "start": "2027-01-09T17:30:00Z" },
+          { "league_id": "2", "league": "NBA", "title": "A vs D", "start": "2027-01-09T17:10:00Z" },
+          { "league_id": "1", "league": "NFL", "title": "later", "start": "2027-01-09T17:30:01Z" }
+        ],
+        "out": [["2027-01-09T17:10:00Z", "A vs D", "NBA", "2"], ["2027-01-09T17:30:00Z", "B vs C", "NFL", "1"]]
+      },
+      {
+        "about": "a conference is one item, a picked team's game its own",
+        "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [],
+        "games": [
+          { "league_id": "1", "league": "NFL", "title": "a", "start": "2027-01-09T17:30:00Z", "conference": 1 },
+          { "league_id": "1", "league": "NFL", "title": "b", "start": "2027-01-09T17:30:00Z", "conference": 1 },
+          { "league_id": "1", "league": "NFL", "title": "mine", "start": "2027-01-09T17:30:00Z", "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "alone", "start": "2027-01-09T17:20:00Z", "conference": 1 },
+          { "league_id": "2", "league": "NBA", "title": "c", "start": "2027-01-09T17:30:00Z", "conference": 1 }
+        ],
+        "out": [
+          ["2027-01-09T17:20:00Z", "alone", "NFL", "1"],
+          ["2027-01-09T17:30:00Z", "NFL conference", "2 games", "1"],
+          ["2027-01-09T17:30:00Z", "c", "NBA", "2"],
+          ["2027-01-09T17:30:00Z", "mine", "NFL", "1"]
+        ]
+      },
+      {
+        "about": "stream-free days count in Phil's time zone: this night game is on the 10th",
+        "now": "2027-01-10T00:50:00Z", "zone": "Europe/Berlin", "free_days": ["2027-01-09"],
+        "entries": [],
+        "games": [{ "league_id": "1", "league": "NFL", "title": "night", "start": "2027-01-10T01:20:00Z" }],
+        "out": [["2027-01-10T01:20:00Z", "night", "NFL", "1"]]
+      },
+      {
+        "about": "a stream-free day, also when it is still the day before in UTC",
+        "now": "2027-01-09T23:00:00Z", "zone": "Europe/Berlin", "free_days": ["2027-01-10"],
+        "entries": [{ "title": "Movie", "note": "", "day": "2027-01-10", "time": "00:15", "zone": "Europe/Berlin", "repeat": "", "until": "" }],
+        "games": [{ "league_id": "1", "league": "NFL", "title": "night", "start": "2027-01-09T23:20:00Z" }],
+        "out": []
+      },
+      {
+        "about": "own entries: once, weekly, daily, ended, another weekday, not yet",
+        "now": "2027-01-09T18:30:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [
+          { "title": "once", "note": "Bring snacks", "day": "2027-01-09", "time": "20:00", "zone": "Europe/Berlin", "repeat": "", "until": "" },
+          { "title": "weekly", "note": "", "day": "2026-12-26", "time": "20:00", "zone": "Europe/Berlin", "repeat": "weekly", "until": "2027-01-09" },
+          { "title": "daily", "note": "", "day": "2027-01-01", "time": "19:45", "zone": "Europe/Berlin", "repeat": "daily", "until": "" },
+          { "title": "ended", "note": "", "day": "2027-01-01", "time": "20:00", "zone": "Europe/Berlin", "repeat": "daily", "until": "2027-01-08" },
+          { "title": "friday", "note": "", "day": "2027-01-01", "time": "20:00", "zone": "Europe/Berlin", "repeat": "weekly", "until": "" },
+          { "title": "next month", "note": "", "day": "2027-02-01", "time": "20:00", "zone": "Europe/Berlin", "repeat": "daily", "until": "" },
+          { "title": "too early", "note": "", "day": "2027-01-09", "time": "19:30", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+        ],
+        "games": [],
+        "out": [
+          ["2027-01-09T18:45:00Z", "daily", "", "own"],
+          ["2027-01-09T19:00:00Z", "once", "Bring snacks", "own"],
+          ["2027-01-09T19:00:00Z", "weekly", "", "own"]
+        ]
+      },
+      {
+        "about": "repeats keep their local time in summer",
+        "now": "2027-07-03T17:45:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [{ "title": "Movie", "note": "", "day": "2027-01-09", "time": "20:00", "zone": "Europe/Berlin", "repeat": "weekly", "until": "" }],
+        "games": [],
+        "out": [["2027-07-03T18:00:00Z", "Movie", "", "own"]]
+      },
+      {
+        "about": "a time skipped by the clock change moves on by an hour",
+        "now": "2027-03-28T01:10:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [{ "title": "Movie", "note": "", "day": "2027-03-28", "time": "02:30", "zone": "Europe/Berlin", "repeat": "", "until": "" }],
+        "games": [],
+        "out": [["2027-03-28T01:30:00Z", "Movie", "", "own"]]
+      },
+      {
+        "about": "midnight in another time zone; an unknown one counts as Phil's",
+        "now": "2027-01-09T14:45:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [
+          { "title": "Tokyo", "note": "", "day": "2027-01-10", "time": "00:00", "zone": "Asia/Tokyo", "repeat": "", "until": "" },
+          { "title": "Nowhere", "note": "", "day": "2027-01-09", "time": "16:00", "zone": "Not/AZone", "repeat": "", "until": "" }
+        ],
+        "games": [],
+        "out": [["2027-01-09T15:00:00Z", "Nowhere", "", "own"], ["2027-01-09T15:00:00Z", "Tokyo", "", "own"]]
+      }
+    ],
+    "messages": [
+      {
+        "items": [{ "start": 1800000000, "title": "A vs B", "detail": "NFL", "source": "1" }],
+        "out": { "title": "A vs B", "body": "NFL", "at": 1800000000, "tag": "reminder-1800000000" }
+      },
+      {
+        "items": [
+          { "start": 1800000000, "title": "A vs B", "detail": "NFL", "source": "1" },
+          { "start": 1800000000, "title": "C vs D", "detail": "NFL", "source": "1" },
+          { "start": 1800000000, "title": "Movie", "detail": "", "source": "own" },
+          { "start": 1800000000, "title": "x", "detail": "NBA", "source": "2" },
+          { "start": 1800000000, "title": "y", "detail": "NBA", "source": "2" }
+        ],
+        "out": { "title": "A vs B + C vs D + Movie + 2 more", "body": "NFL · NBA", "at": 1800000000, "tag": "reminder-1800000000" }
+      }
+    ]
   }
 }

@@ -19,6 +19,7 @@ mod hosted;
 mod media;
 mod net;
 mod platform;
+mod push;
 mod server;
 mod transport;
 mod wrapped;
@@ -166,6 +167,7 @@ async fn run(args: &[String]) -> anyhow::Result<()> {
     };
 
     wrapped::start_collector(settings.clone(), registry.clone());
+    push::start(settings.clone(), registry.clone());
     start_points(game.clone(), registry.clone());
     watch_streams(game.clone(), registry.clone());
 

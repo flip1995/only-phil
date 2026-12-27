@@ -286,6 +286,38 @@ pub async fn for_friends(db: &Db) -> Result<Value, DbError> {
     }
 }
 
+/// For the reminders ([`crate::push`]): Phil's own entries, the games friends
+/// see that start after `from` and until `to` (Unix seconds), and the
+/// stream-free days.
+pub async fn starting(
+    db: &Db,
+    from: u64,
+    to: u64,
+) -> Result<(Vec<Row>, Vec<Row>, Vec<String>), DbError> {
+    let mut rows = db
+        .query(vec![
+            sql!(ENTRIES),
+            sql!(
+                format!(
+                    "SELECT id, league_id, league, title, start, {CONFERENCE} FROM calendar_shown \
+                     WHERE id IN (SELECT id FROM calendar_games \
+                         WHERE start > CAST(?1 AS INTEGER) AND start <= CAST(?2 AS INTEGER) \
+                       UNION SELECT game_id FROM calendar_edits \
+                         WHERE start > CAST(?1 AS INTEGER) AND start <= CAST(?2 AS INTEGER)) \
+                       AND start > CAST(?1 AS INTEGER) AND start <= CAST(?2 AS INTEGER) \
+                       AND hidden = 0 AND status = '' AND day = ''"
+                ),
+                from,
+                to
+            ),
+            sql!(FREE_DAYS, day_before(from, 2)),
+        ])
+        .await?
+        .into_iter();
+    let mut next = || rows.next().unwrap_or_default();
+    Ok((next(), next(), days(&next())))
+}
+
 /// The database changed: read it again next time.
 pub fn changed(db: &Db) {
     *db.calendar_copy().lock().unwrap() = None;

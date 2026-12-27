@@ -2,14 +2,16 @@
 // a local D1 that gets only-phil's real schema.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, createHmac, generateKeyPairSync, pbkdf2Sync, sign } from "node:crypto";
+import { createDecipheriv, createECDH, createHash, createHmac, createPublicKey, generateKeyPairSync, hkdfSync, pbkdf2Sync, sign, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Miniflare } from "miniflare";
 import { workerModules } from "./modules.mjs";
+import { encrypt, pushService } from "../src/push.js";
+import { message, soon } from "../src/reminders.js";
 
 const dir = new URL("..", import.meta.url);
 const vectors = JSON.parse(readFileSync(new URL("test-vectors.json", dir), "utf8"));
-const schemas = ["001_init", "002_calendar"].map((name) =>
+const schemas = ["001_init", "002_calendar", "003_push"].map((name) =>
   readFileSync(new URL(`../../src/db/schema/${name}.sql`, dir), "utf8"),
 );
 const b64 = (text) => Buffer.from(text).toString("base64");
@@ -30,6 +32,7 @@ const modules = workerModules({
       .replace("const PACE_MS = 500;", "const PACE_MS = 0;")
       .replace("const NIGHT_SECOND_MS = 1000;", "const NIGHT_SECOND_MS = 0;")
       .replace("const FETCH_TIMEOUT_MS = 10000;", "const FETCH_TIMEOUT_MS = 300;"),
+  push: (code) => code.replace("const RETRY_MS = 2000;", "const RETRY_MS = 0;"),
 });
 const SITE = "https://stream.example.com";
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
@@ -37,7 +40,7 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 /** A Worker with an empty database; `pc.on` says whether "the PC" answers,
  * `pc.sports` what TheSportsDB does. */
 async function setup({ active = true, calendar = true } = {}) {
-  const pc = { on: false, seen: [], keys: [], certsStatus: 200, certsAsked: 0, sports: null, asked: [] };
+  const pc = { on: false, seen: [], keys: [], certsStatus: 200, certsAsked: 0, sports: null, asked: [], pushed: [], push: () => 201 };
   const mf = new Miniflare({
     modules,
     compatibilityDate: "2025-09-01",
@@ -52,6 +55,10 @@ async function setup({ active = true, calendar = true } = {}) {
         pc.asked.push(url.pathname + url.search);
         return pc.sports(url);
       }
+      if (url.hostname === "fcm.googleapis.com") {
+        pc.pushed.push({ path: url.pathname, headers: request.headers, body: Buffer.from(await request.arrayBuffer()) });
+        return new Response(null, { status: pc.push(url) });
+      }
       pc.seen.push(`${request.method} ${new URL(request.url).pathname}`);
       if (!pc.on) return new Response("tunnel down", { status: 530 });
       return new Response(`PC: ${request.method} ${await request.text()}`);
@@ -59,7 +66,7 @@ async function setup({ active = true, calendar = true } = {}) {
   });
   const db = await mf.getD1Database("DB");
   const statements = schemas
-    .slice(0, calendar ? 2 : 1)
+    .slice(0, calendar ? 3 : 1)
     .join("\n")
     .split("\n")
     .map((line) => line.split("--")[0])
@@ -1159,6 +1166,206 @@ test("calendar: asks at once, and goes on after the limit where it stopped", asy
     pc.sports = (url) => (left-- === 0 ? new Response("", { status: 429 }) : answers(url));
     await (await mf.getWorker()).scheduled({ scheduledTime: new Date(), cron: "*/3 3 * * *" });
     assert.ok((await cal("")).json.leagues[0].synced > 0);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+// ---------- Notifications ----------
+
+const unix = (iso) => Date.parse(iso) / 1000;
+const EVERY_MINUTE = "* * * * *";
+
+test("push messages, services and reminders follow the shared rules", async () => {
+  const v = vectors.push;
+  const e = v.encryption;
+  const point = Buffer.from(e.sender_public, "base64url");
+  const [x, y] = [point.subarray(1, 33), point.subarray(33)].map((b) => b.toString("base64url"));
+  const ec = { name: "ECDH", namedCurve: "P-256" };
+  const sender = {
+    publicKey: await crypto.subtle.importKey("raw", point, ec, true, []),
+    privateKey: await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", x, y, d: e.sender_private }, ec, false, ["deriveBits"]),
+  };
+  const out = await encrypt(e.text, e, sender, Buffer.from(e.salt, "base64url"));
+  assert.equal(Buffer.from(out).toString("base64url"), e.out);
+  for (const c of v.endpoints) assert.equal(pushService(c.in) !== null, c.ok, c.in);
+  for (const c of v.reminders) {
+    const games = c.games.map((g) => ({ ...g, start: unix(g.start) }));
+    const items = soon({ ...c, games }, unix(c.now), c.zone);
+    const got = items.map((i) => [new Date(i.start * 1000).toISOString().replace(".000", ""), i.title, i.detail, i.source]);
+    assert.deepEqual(got, c.out, c.about);
+  }
+  for (const c of v.messages) assert.deepEqual(message(c.items), c.out);
+});
+
+/** A browser that can read its notifications. */
+function device(name) {
+  const keys = createECDH("prime256v1");
+  keys.generateKeys();
+  const auth = Buffer.alloc(16, name);
+  const subscription = {
+    endpoint: `https://fcm.googleapis.com/fcm/send/${name}`,
+    p256dh: keys.getPublicKey("base64url"),
+    auth: auth.toString("base64url"),
+  };
+  const read = (body) => {
+    const salt = body.subarray(0, 16);
+    const theirs = body.subarray(21, 86);
+    const hkdf = (input, salt, info, n) => Buffer.from(hkdfSync("sha256", input, salt, info, n));
+    const info = Buffer.concat([Buffer.from("WebPush: info\0"), keys.getPublicKey(), theirs]);
+    const input = hkdf(keys.computeSecret(theirs), auth, info, 32);
+    const key = hkdf(input, salt, "Content-Encoding: aes128gcm\0", 16);
+    const aes = createDecipheriv("aes-128-gcm", key, hkdf(input, salt, "Content-Encoding: nonce\0", 12));
+    aes.setAuthTag(body.subarray(-16));
+    const text = Buffer.concat([aes.update(body.subarray(86, -16)), aes.final()]);
+    assert.equal(text.at(-1), 2);
+    return JSON.parse(text.subarray(0, -1).toString());
+  };
+  return { subscription, read };
+}
+
+/** A browser logged in to a new account. */
+async function friend(mf, name) {
+  const b = await loggedIn(mf);
+  const r = await b.call("/api/account/create", { username: name, password: "pass1" });
+  assert.equal(r.status, 200, r.text);
+  return b;
+}
+
+test("notifications: one address per browser, choices per account", async () => {
+  const { mf, db, pc } = await setup();
+  const count = async () => (await db.prepare("SELECT COUNT(*) AS n FROM push_devices").first()).n;
+  try {
+    assert.equal((await browser(mf).call("/api/push")).status, 401);
+    assert.equal((await (await loggedIn(mf)).call("/api/push")).status, 401, "needs an account");
+    const b = await friend(mf, "Max");
+    await db.prepare("INSERT INTO calendar_leagues (id, name) VALUES ('4391', 'NFL')").run();
+    const { key, leagues, choices } = (await b.call("/api/push")).json;
+    assert.deepEqual(leagues, [{ id: "4391", name: "NFL" }]);
+    assert.deepEqual(choices, { live: true, reminders: true, muted: [] });
+    assert.equal((await b.call("/api/push")).json.key, key, "the key stays");
+    assert.equal(Buffer.from(key, "base64url").length, 65);
+
+    const { subscription, read } = device("a");
+    assert.equal((await b.call("/api/push/test", {})).status, 400, "not on yet");
+    for (const bad of [{ endpoint: "https://192.168.1.1/x" }, { p256dh: "AAAA" }, { p256dh: undefined }, { auth: "AAAA" }]) {
+      assert.equal((await b.call("/api/push", { ...subscription, ...bad })).status, 400, JSON.stringify(bad));
+    }
+    // A browser that signs up with a new address every time.
+    assert.equal((await b.call("/api/push", device("x").subscription)).status, 200);
+    await db.prepare("UPDATE push_subscriptions SET reminded = 99").run();
+    assert.equal((await b.call("/api/push", subscription)).status, 200);
+    assert.equal((await b.call("/api/push", subscription)).status, 200);
+    const rows = await db.prepare("SELECT endpoint, reminded FROM push_subscriptions").all();
+    assert.deepEqual(rows.results, [{ endpoint: subscription.endpoint, reminded: 99 }]);
+
+    // The same account on another device: same choices.
+    await b.call("/api/push/choices", { live: false, reminders: true, muted: ["own", "x", 5] });
+    const phone = await loggedIn(mf);
+    await phone.call("/api/account/login", { username: "Max", password: "pass1" });
+    assert.deepEqual((await phone.call("/api/push")).json.choices, { live: false, reminders: true, muted: ["own"] });
+    assert.equal((await phone.call("/api/push/test", {})).status, 400, "not on there");
+    await phone.call("/api/push", device("phone").subscription);
+    assert.equal(await count(), 2);
+    await phone.call("/api/account/logout", {});
+    assert.equal(await count(), 1, "logging out ends it");
+
+    assert.equal((await b.call("/api/push/test", {})).status, 200);
+    assert.match((await b.call("/api/push/test", {})).json.error, /few seconds/);
+    assert.equal(pc.pushed.length, 1);
+    const { headers, body } = pc.pushed[0];
+    assert.equal(read(body).title, "It works");
+    const [, signed, signature, k] = /^vapid t=([^.]+\.[^.]+)\.([^,]+), k=(.+)$/.exec(headers.get("authorization"));
+    assert.equal(k, key);
+    const point = Buffer.from(key, "base64url");
+    const [x, y] = [point.subarray(1, 33), point.subarray(33)].map((p) => p.toString("base64url"));
+    const verifier = { key: createPublicKey({ key: { kty: "EC", crv: "P-256", x, y }, format: "jwk" }), dsaEncoding: "ieee-p1363" };
+    assert.ok(verify("sha256", Buffer.from(signed), verifier, Buffer.from(signature, "base64url")));
+    assert.equal(JSON.parse(Buffer.from(signed.split(".")[1], "base64url")).aud, "https://fcm.googleapis.com");
+
+    // The browser unsubscribed by itself: forgotten.
+    await db.prepare("UPDATE push_subscriptions SET tested = 0").run();
+    pc.push = () => 410;
+    assert.equal((await b.call("/api/push/test", {})).status, 400);
+    assert.equal(await count(), 0);
+    await b.call("/api/push", subscription);
+    assert.equal(await count(), 1);
+    assert.equal((await b.call("/api/push/off", {})).status, 200);
+    assert.equal(await count(), 0);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("reminders: a few each minute, everybody once, nothing for muted leagues", async () => {
+  const { mf, db, pc } = await setup();
+  try {
+    const worker = await mf.getWorker();
+    const run = () => worker.scheduled({ cron: EVERY_MINUTE });
+    const t = Math.floor(Date.now() / 1000);
+    await db.batch([
+      db.prepare("INSERT INTO site (key, value) VALUES ('zone', 'Europe/Berlin')"),
+      db.prepare("INSERT INTO calendar_leagues (id, name) VALUES ('1', 'NFL'), ('2', 'NBA')"),
+      db
+        .prepare(
+          `INSERT INTO calendar_games (id, league_id, title, start, status) VALUES
+           ('10', '1', 'A vs B', ?1, ''), ('11', '2', 'C vs D', ?1, ''), ('12', '2', 'off', ?1, 'cancelled'),
+           ('13', '2', 'hidden', ?1, ''), ('14', '2', 'tomorrow', ?2, '')`,
+        )
+        .bind(t + 1200, t + 86400),
+      db.prepare("INSERT INTO calendar_edits (game_id, hidden, at) VALUES ('13', 1, 1)"),
+    ]);
+    const devices = {};
+    for (const name of ["a", "b", "c", "d", "e", "f"]) {
+      devices[name] = device(name);
+      const b = await friend(mf, `Friend ${name}`);
+      assert.equal((await b.call("/api/push", devices[name].subscription)).status, 200);
+      const muted = name === "a" ? ["1"] : name === "b" ? ["1", "2"] : [];
+      if (muted.length) await b.call("/api/push/choices", { live: true, reminders: true, muted });
+    }
+    const gone = device("logged-out").subscription;
+    await (await friend(mf, "Gone")).call("/api/push", gone);
+    await db.prepare("UPDATE push_subscriptions SET session = 'x' WHERE endpoint = ?1").bind(gone.endpoint).run();
+
+    await db.prepare("UPDATE site SET value = '0' WHERE key = 'active'").run();
+    await run();
+    assert.equal(pc.pushed.length, 0, "hosting is off");
+    await db.prepare("UPDATE site SET value = '1' WHERE key = 'active'").run();
+    for (let i = 0; i < 3; i++) await run();
+    const got = Object.fromEntries(pc.pushed.map(({ path, body }) => [path.at(-1), devices[path.at(-1)].read(body)]));
+    assert.equal(pc.pushed.length, 5, "everybody once");
+    assert.deepEqual(Object.keys(got).sort(), ["a", "c", "d", "e", "f"]);
+    assert.deepEqual(got.a, { title: "C vs D", body: "NBA", at: t + 1200, tag: `reminder-${t + 1200}` });
+    assert.equal(got.c.title, "A vs B + C vs D");
+    assert.ok(Number(pc.pushed[0].headers.get("ttl")) <= 1200);
+
+    // Six due at once: five now, the rest a minute later.
+    await db.prepare("UPDATE push_subscriptions SET reminded = 0").run();
+    await db.prepare("DELETE FROM push_choices").run();
+    pc.pushed.length = 0;
+    await run();
+    assert.equal(pc.pushed.length, 5);
+    await run();
+    assert.equal(pc.pushed.length, 6);
+
+    // A stream-free day.
+    await db.prepare("UPDATE push_subscriptions SET reminded = 0").run();
+    const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin" }).format((t + 1200) * 1000);
+    await db.prepare("INSERT INTO calendar_free_days (day) VALUES (?1)").bind(day).run();
+    await run();
+    assert.equal(pc.pushed.length, 6);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("notifications before the new only-phil ran once", async () => {
+  const { mf } = await setup({ calendar: false });
+  try {
+    await (await mf.getWorker()).scheduled({ cron: EVERY_MINUTE });
+    const r = await (await friend(mf, "Max")).call("/api/push");
+    assert.equal(r.status, 503);
+    assert.match(r.json.error, /start the new only-phil/);
   } finally {
     await mf.dispose();
   }

@@ -36,6 +36,7 @@ pub fn router(state: AppState, port: u16) -> Router {
         .route("/api/users/{name}/password-link", post(password_link))
         .route("/api/users/{name}/points", post(give_user_points))
         .route("/api/gifts", get(gifts))
+        .route("/api/notifications", get(notifications))
         .route("/api/predictions", get(predictions).post(create_prediction))
         .route("/api/predictions/{id}/lock", post(lock_prediction))
         .route("/api/predictions/{id}/resolve", post(resolve_prediction))
@@ -123,6 +124,18 @@ async fn sources() -> Json<serde_json::Value> {
         .await
         .unwrap_or_default();
     Json(json!({ "sources": sources }))
+}
+
+/// How many browsers get notifications.
+async fn notifications(State(state): State<AppState>) -> Response {
+    match crate::push::devices(&state.game.db()).await {
+        Ok(devices) => Json(json!({ "devices": devices })).into_response(),
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn streams(State(state): State<AppState>) -> Json<serde_json::Value> {

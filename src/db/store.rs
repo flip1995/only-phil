@@ -47,10 +47,11 @@ pub async fn load(db: &Db) -> Result<Snapshot, DbError> {
             sql!("SELECT id, data FROM predictions ORDER BY id"),
             sql!("SELECT data FROM gifts ORDER BY id"),
             sql!("SELECT id, name_key, text FROM notices ORDER BY id"),
-            // Not the API key: the PC keeps a copy of this in a file.
+            // Not the secrets: the PC keeps a copy of this in a file.
             sql!(
-                "SELECT key, value FROM site WHERE key <> ?1",
-                crate::calendar::KEY_SETTING
+                "SELECT key, value FROM site WHERE key NOT IN (?1, ?2)",
+                crate::calendar::KEY_SETTING,
+                crate::push::KEYS_SETTING
             ),
         ])
         .await?
@@ -355,6 +356,13 @@ const TABLES: &[(&str, &[&str])] = &[
         ],
     ),
     ("calendar_free_days", &["day"]),
+    ("push_choices", &["name_key", "live", "reminders", "muted"]),
+    (
+        "push_subscriptions",
+        &[
+            "endpoint", "p256dh", "auth", "session", "login", "reminded", "tested", "at",
+        ],
+    ),
 ];
 
 /// Site keys that belong to one database and are never copied (`access_*`:

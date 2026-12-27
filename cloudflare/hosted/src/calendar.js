@@ -21,15 +21,15 @@ import {
 import { bump, json, now, randomToken, sha256Hex, siteValues, tablesMissing } from "./helpers.js";
 import { askSportsDb, KEY_SETTING, leagueName, leagueTeams, lookUpLeague, sportsDb, syncNow } from "./sportsdb.js";
 
-const ENTRIES = "SELECT id, title, note, day, time, zone, repeat, until FROM calendar_entries ORDER BY day, time, id";
-const FREE_DAYS = "SELECT day FROM calendar_free_days WHERE day >= ?1 ORDER BY day";
+export const ENTRIES = "SELECT id, title, note, day, time, zone, repeat, until FROM calendar_entries ORDER BY day, time, id";
+export const FREE_DAYS = "SELECT day FROM calendar_free_days WHERE day >= ?1 ORDER BY day";
 
 
 /**
  * 1: shown because of "All teams", not for a picked team. Such games at the
  * same time become one entry, the conference (web/src/calendar-days.ts).
  */
-const CONFERENCE = `(SELECT (l.teams = '[]' OR EXISTS (SELECT 1 FROM json_each(l.teams) WHERE value = ''))
+export const CONFERENCE = `(SELECT (l.teams = '[]' OR EXISTS (SELECT 1 FROM json_each(l.teams) WHERE value = ''))
   AND NOT EXISTS (SELECT 1 FROM json_each(l.teams) t WHERE t.value <> ''
     AND (instr(lower(g.home), lower(t.value)) > 0 OR instr(lower(g.away), lower(t.value)) > 0))
   FROM calendar_games g JOIN calendar_leagues l ON l.id = g.league_id WHERE g.id = calendar_shown.id) AS conference`;

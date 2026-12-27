@@ -202,11 +202,16 @@ impl Api {
     }
 
     /// Sets when Cloudflare runs the Worker by itself (UTC).
-    pub async fn schedule_worker(&self, name: &str, cron: &str) -> Result<(), String> {
+    pub async fn schedule_worker(&self, name: &str, crons: &[&str]) -> Result<(), String> {
         self.call(
             self.http
                 .put(self.account_url(&format!("/workers/scripts/{name}/schedules")))
-                .json(&json!([{ "cron": cron }])),
+                .json(
+                    &crons
+                        .iter()
+                        .map(|c| json!({ "cron": c }))
+                        .collect::<Vec<_>>(),
+                ),
         )
         .await
         .map(|_| ())
@@ -430,7 +435,9 @@ mod tests {
         )
         .await
         .unwrap();
-        api.schedule_worker("only-phil", "0 3 * * *").await.unwrap();
+        api.schedule_worker("only-phil", &["0 3 * * *", "* * * * *"])
+            .await
+            .unwrap();
         let zone = api.zone_for("stream.example.com").await.unwrap();
         assert_eq!(zone, "z1");
         let notes = api
@@ -443,7 +450,7 @@ mod tests {
             [
                 "create db \"only-phil\"",
                 "upload",
-                "schedule [{\"cron\":\"0 3 * * *\"}]",
+                "schedule [{\"cron\":\"0 3 * * *\"},{\"cron\":\"* * * * *\"}]",
                 "route \"stream.example.com/*\" \"only-phil\"",
                 "route \"stream.example.com/api/ws*\" null",
             ]
