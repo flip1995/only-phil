@@ -48,9 +48,10 @@ pub fn wanted_routes(host: &str, script: &str) -> Vec<(String, Option<String>)> 
     ]
 }
 
-/// Changes that make `existing` serve the site from `script`. Other routes
-/// on the same address (like the simple "PC is off" Worker on `host/`) would
-/// win over `host/*` for their paths, so they point to `script` too.
+/// Changes that make `existing` serve the site from `script`. A Worker on the
+/// start page `host/` (the simple "PC is off" one) would win over `host/*`
+/// there, so that route points to `script` too. Workers on other paths (like
+/// the book on `host/docs/*`) stay.
 pub fn plan_routes(existing: &[Route], host: &str, script: &str) -> Vec<RouteChange> {
     let wanted = wanted_routes(host, script);
     let mut changes = Vec::new();
@@ -69,11 +70,10 @@ pub fn plan_routes(existing: &[Route], host: &str, script: &str) -> Vec<RouteCha
             }),
         }
     }
-    let prefix = format!("{host}/");
+    let start_page = format!("{host}/");
     for r in existing {
-        let ours = wanted.iter().any(|(p, _)| p == &r.pattern);
         let other_worker = r.script.as_deref().is_some_and(|s| s != script);
-        if !ours && r.pattern.starts_with(&prefix) && other_worker {
+        if r.pattern == start_page && other_worker {
             changes.push(RouteChange::Update {
                 id: r.id.clone(),
                 pattern: r.pattern.clone(),
@@ -312,12 +312,13 @@ mod tests {
     }
 
     #[test]
-    fn routes_take_over_the_site_but_leave_other_addresses() {
+    fn routes_take_over_the_site_but_leave_other_workers() {
         let host = "stream.example.com";
         let existing = [
             // The simple "PC is off" Worker on the start page.
             route("1", "stream.example.com/", Some("offline-page")),
             route("2", "blog.example.com/*", Some("blog")),
+            route("5", "stream.example.com/docs/*", Some("docs")),
         ];
         let plan = plan_routes(&existing, host, "only-phil");
         assert_eq!(
