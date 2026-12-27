@@ -13,7 +13,7 @@ pub mod crypto;
 mod live;
 mod reminders;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ use crate::media::Registry;
 use crate::net::date::unix_now;
 use crate::sql;
 use crypto::Keys;
+use reminders::Wants;
 
 /// `site` key of this site's [`Keys`]; the private one never leaves the
 /// database (not even into the PC's copy file).
@@ -92,9 +93,16 @@ pub struct Subscription {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Choices {
     live: bool,
+    /// Before Phil's streams.
     reminders: bool,
-    /// Leagues (and `own`) without reminders.
+    /// Leagues (and `own`) without them.
     muted: Vec<String>,
+    /// Before the games in the own calendar.
+    #[serde(default)]
+    mine: bool,
+    /// Leagues without them.
+    #[serde(default)]
+    mine_muted: Vec<String>,
 }
 
 /// `https://host` of a known push service's address. Anything else is
@@ -140,29 +148,49 @@ async fn keys(db: &Db) -> Result<Keys, DbError> {
         .ok_or_else(|| DbError::Sql("the push keys are unreadable".into()))
 }
 
-/// What the page needs: the public key, the leagues to pick from, and the
-/// account's choices.
+/// What the page needs: the public key, the leagues to pick from (Phil's, and
+/// those in the own calendar), and the account's choices.
 pub async fn info(db: &Db, browser: &Browser) -> Result<Value, DbError> {
     let key = keys(db).await?.public;
+    let name = &browser.name_key;
     let rows = db
         .query(vec![
             sql!("SELECT id, name FROM calendar_leagues ORDER BY added, id"),
             sql!(
                 "SELECT live, reminders, muted FROM push_choices WHERE name_key = ?1",
-                browser.name_key
+                name
+            ),
+            sql!(
+                "SELECT remind, muted FROM calendar_choices WHERE name_key = ?1",
+                name
+            ),
+            sql!(
+                "SELECT id, name FROM calendar_leagues WHERE id IN \
+                 (SELECT p.key FROM calendar_choices c, json_each(c.games) p WHERE c.name_key = ?1) \
+                 ORDER BY added, id",
+                name
             ),
         ])
         .await?;
-    let choices = rows[1].first();
+    let (choices, mine) = (rows[1].first(), rows[2].first());
     let on = |column| choices.is_none_or(|r| int(r, column) != 0);
-    let muted: Vec<String> = choices
-        .and_then(|r| serde_json::from_str(&text(r, "muted")).ok())
-        .unwrap_or_default();
     Ok(json!({
         "key": key,
         "leagues": rows[0],
-        "choices": { "live": on("live"), "reminders": on("reminders"), "muted": muted },
+        "my_leagues": rows[3],
+        "choices": {
+            "live": on("live"),
+            "reminders": on("reminders"),
+            "muted": choices.map(|r| list(r, "muted")).unwrap_or_default(),
+            "mine": mine.is_some_and(|r| int(r, "remind") != 0),
+            "mine_muted": mine.map(|r| list(r, "muted")).unwrap_or_default(),
+        },
     }))
+}
+
+/// A column with a JSON list of texts.
+fn list(r: &Row, column: &str) -> Vec<String> {
+    serde_json::from_str(&text(r, column)).unwrap_or_default()
 }
 
 /// Saves where to reach a browser. Each browser has one address: a new one
@@ -213,12 +241,10 @@ pub async fn choose(db: &Db, choices: Choices, browser: &Browser) -> Result<(), 
         s == reminders::OWN
             || ((1..=10).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()))
     };
-    let muted: Vec<String> = choices
-        .muted
-        .into_iter()
-        .filter(is_source)
-        .take(MAX_MUTED)
-        .collect();
+    let sources = |list: Vec<String>| -> Value {
+        let list = list.into_iter().filter(is_source).take(MAX_MUTED);
+        list.collect::<Vec<_>>().into()
+    };
     db.query(vec![
         sql!("DELETE FROM push_choices WHERE name_key NOT IN (SELECT name_key FROM accounts)"),
         sql!(
@@ -229,7 +255,14 @@ pub async fn choose(db: &Db, choices: Choices, browser: &Browser) -> Result<(), 
             browser.name_key,
             u8::from(choices.live),
             u8::from(choices.reminders),
-            json!(muted)
+            sources(choices.muted)
+        ),
+        sql!(
+            "INSERT INTO calendar_choices (name_key, remind, muted) VALUES (?1, CAST(?2 AS INTEGER), ?3) \
+             ON CONFLICT (name_key) DO UPDATE SET remind = excluded.remind, muted = excluded.muted",
+            browser.name_key,
+            u8::from(choices.mine),
+            sources(choices.mine_muted)
         ),
     ])
     .await
@@ -408,8 +441,12 @@ async fn tell_live(
 /// first, so nobody gets one twice.
 async fn remind(db: &Db, zone: &TimeZone) -> Result<(), DbError> {
     let now = unix_now();
-    let wants = format!("SELECT 1 AS n FROM {DEVICES} AND reminders = 1 LIMIT 1");
-    if db.rows(sql!(wants, oldest_login())).await?.is_empty() {
+    let wanting = format!(
+        "SELECT endpoint, p256dh, auth, reminded, reminders, muted, mine, mine_muted, games \
+         FROM {DEVICES} AND (reminders = 1 OR mine = 1)"
+    );
+    let devices = db.rows(sql!(wanting, oldest_login())).await?;
+    if devices.is_empty() {
         return Ok(());
     }
     let (entries, games, free) = crate::calendar::starting(db, now, now + reminders::LEAD).await?;
@@ -418,39 +455,43 @@ async fn remind(db: &Db, zone: &TimeZone) -> Result<(), DbError> {
             .filter_map(|r| serde_json::from_value(Value::Object(r)).ok())
             .collect()
     }
-    let items = reminders::soon(&read(entries), &read(games), &free, now, zone);
-    for items in items.chunk_by(|a, b| a.start == b.start) {
-        let start = items[0].start;
-        let sources: HashSet<&str> = items.iter().map(|i| i.source.as_str()).collect();
-        let claim = format!(
-            "UPDATE push_subscriptions SET reminded = CAST(?2 AS INTEGER) WHERE endpoint IN ( \
-               SELECT endpoint FROM {DEVICES} AND reminders = 1 AND reminded < CAST(?2 AS INTEGER) \
-                 AND EXISTS (SELECT 1 FROM json_each(?3) WHERE value NOT IN (SELECT value FROM json_each(muted)))) \
-             RETURNING endpoint, p256dh, auth, \
-               (SELECT muted FROM push_devices d WHERE d.endpoint = push_subscriptions.endpoint) AS muted"
-        );
-        let rows = db
-            .rows(sql!(claim, oldest_login(), start, json!(sources)))
-            .await?;
-        // Browsers with the same choices get the same message.
-        let mut groups: Vec<(Vec<String>, Vec<Target>)> = Vec::new();
-        for r in &rows {
-            let muted: Vec<String> = serde_json::from_str(&text(r, "muted")).unwrap_or_default();
-            match groups.iter_mut().find(|(m, _)| *m == muted) {
-                Some((_, targets)) => targets.push(Target::from_row(r)),
-                None => groups.push((muted, vec![Target::from_row(r)])),
-            }
-        }
-        for (muted, to) in groups {
-            let wanted: Vec<_> = items
+    let (entries, games) = (read(entries), read(games));
+    // Browsers with the same choices get the same messages.
+    let mut groups: BTreeMap<Wants, Vec<&Row>> = BTreeMap::new();
+    for r in &devices {
+        let wants = Wants {
+            reminders: int(r, "reminders") != 0,
+            muted: list(r, "muted"),
+            mine: int(r, "mine") != 0,
+            mine_muted: list(r, "mine_muted"),
+            games: serde_json::from_str(&text(r, "games")).unwrap_or_default(),
+        };
+        groups.entry(wants).or_default().push(r);
+    }
+    for (wants, devices) in groups {
+        let items = reminders::soon(&entries, &games, &free, now, zone, &wants);
+        for items in items.chunk_by(|a, b| a.start == b.start) {
+            let start = items[0].start;
+            let due: Vec<&&Row> = devices
                 .iter()
-                .filter(|i| !muted.contains(&i.source))
+                .filter(|r| uint(r, "reminded") < start)
                 .collect();
-            if wanted.is_empty() {
+            if due.is_empty() {
                 continue;
             }
+            let endpoints: Vec<String> = due.iter().map(|r| text(r, "endpoint")).collect();
+            let claimed = db
+                .rows(sql!(
+                    "UPDATE push_subscriptions SET reminded = CAST(?1 AS INTEGER) \
+                     WHERE endpoint IN (SELECT value FROM json_each(?2)) AND reminded < CAST(?1 AS INTEGER) \
+                     RETURNING endpoint, p256dh, auth",
+                    start,
+                    json!(endpoints)
+                ))
+                .await?;
+            let to = claimed.iter().map(Target::from_row).collect();
             let ttl = start.saturating_sub(unix_now()).max(60);
-            let sent = send(db, to, &reminders::message(&wanted), ttl).await?;
+            let sent = send(db, to, &reminders::message(items), ttl).await?;
             tracing::info!(sent, "reminders sent");
         }
     }
@@ -601,6 +642,8 @@ mod tests {
             live,
             reminders: true,
             muted: muted.iter().map(|&m| m.into()).collect(),
+            mine: false,
+            mine_muted: Vec::new(),
         }
     }
 
@@ -643,7 +686,7 @@ mod tests {
         let before = info(&db, &max).await.unwrap();
         assert_eq!(
             before["choices"],
-            json!({ "live": true, "reminders": true, "muted": [] })
+            json!({ "live": true, "reminders": true, "muted": [], "mine": false, "mine_muted": [] })
         );
         let address = |n: &str| format!("https://fcm.googleapis.com/fcm/send/{n}");
 
@@ -683,7 +726,7 @@ mod tests {
         assert_eq!(after["key"], before["key"], "stays the same");
         assert_eq!(
             after["choices"],
-            json!({ "live": false, "reminders": true, "muted": ["own", "4391"] })
+            json!({ "live": false, "reminders": true, "muted": ["own", "4391"], "mine": false, "mine_muted": [] })
         );
         assert_eq!(
             info(&db, &browser("anna")).await.unwrap()["choices"],
@@ -775,5 +818,35 @@ mod tests {
         remind(&db, &TimeZone::UTC).await.unwrap();
         remind(&db, &TimeZone::UTC).await.unwrap();
         assert_eq!(names(&got), ["all", "no-nfl"]);
+        // A game Phil doesn't stream, in Anna's own calendar.
+        db.query(vec![
+            sql!("UPDATE calendar_leagues SET teams = '[\"Red\"]' WHERE id = '2'"),
+            sql!(
+                "INSERT INTO calendar_games (id, league_id, title, home, start) VALUES ('13', '2', 'x', 'Blue', CAST(?1 AS INTEGER))",
+                now + 1500
+            ),
+            sql!("UPDATE push_subscriptions SET reminded = CAST(?1 AS INTEGER)", now + 1200),
+            sql!("INSERT INTO calendar_choices (name_key, games) VALUES ('anna', '{\"2\":[\"Blue\"]}') \
+                 ON CONFLICT (name_key) DO UPDATE SET games = excluded.games"),
+        ])
+        .await
+        .unwrap();
+        remind(&db, &TimeZone::UTC).await.unwrap();
+        assert!(
+            names(&got).is_empty(),
+            "only once she wants reminders for it"
+        );
+        let wants = Choices {
+            mine: true,
+            ..choices(true, &["1"])
+        };
+        choose(&db, wants, &browser("anna")).await.unwrap();
+        assert_eq!(
+            info(&db, &browser("anna")).await.unwrap()["my_leagues"][0]["name"],
+            "NBA"
+        );
+        remind(&db, &TimeZone::UTC).await.unwrap();
+        remind(&db, &TimeZone::UTC).await.unwrap();
+        assert_eq!(names(&got), ["no-nfl"]);
     }
 }

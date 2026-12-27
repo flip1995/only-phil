@@ -15,7 +15,7 @@
 // are the calendar's questions to TheSportsDB (sportsdb.js).
 
 import { admin } from "./admin.js";
-import { friendsCalendar, runForPc } from "./calendar.js";
+import { friendsCalendar, myCalendar, runForPc } from "./calendar.js";
 import { bump, cookie, cookieHeaders, json, parseCookies, sha256Hex, siteValues } from "./helpers.js";
 import {
   ACCOUNT_COOKIE,
@@ -122,6 +122,10 @@ async function api(request, url, db, site) {
   if (method === "GET" && path === "/api/wrapped") return wrapped(db, site, url, account);
 
   if (!account) return json({ error: MESSAGES.logInFirst }, 401);
+  if (path === "/api/calendar/mine") {
+    const answer = await myCalendar(db, method, body, account.name_key);
+    if (answer) return answer;
+  }
   if (path === "/api/push" || path.startsWith("/api/push/")) {
     const answer = await pushApi(db, method, path.slice("/api/push".length), body, cookies[SESSION_COOKIE], account);
     if (answer) return answer;

@@ -33,6 +33,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/ws", get(ws))
         .route("/api/wrapped", get(wrapped))
         .route("/api/calendar", get(calendar))
+        .route("/api/calendar/mine", get(my_calendar).post(set_my_calendar))
         .route("/api/push", get(push_info).post(push_subscribe))
         .route("/api/push/choices", post(push_choose))
         .route("/api/push/off", post(push_off))
@@ -237,6 +238,32 @@ async fn calendar(State(state): State<AppState>, headers: HeaderMap) -> Response
                 "The calendar isn't available right now.",
             )
         }
+    }
+}
+
+/// The friend's own calendar (needs an account).
+async fn my_calendar(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_account(&state, &headers) {
+        Ok(user) => crate::game::accounts::fold(&user),
+        Err(response) => return response,
+    };
+    match crate::calendar::mine(&state.game.db(), &user).await {
+        Ok(mine) => Json(mine).into_response(),
+        Err(e) => fail(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
+    }
+}
+
+async fn set_my_calendar(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<crate::calendar::Mine>,
+) -> Response {
+    match require_account(&state, &headers) {
+        Ok(user) => {
+            let user = crate::game::accounts::fold(&user);
+            done(crate::calendar::set_mine(&state.game.db(), &user, &req).await)
+        }
+        Err(response) => response,
     }
 }
 

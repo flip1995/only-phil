@@ -121,6 +121,11 @@
       { "in": [""], "ok": [] },
       { "in": [], "ok": [] }
     ],
+    "picks": [
+      { "in": {}, "ok": {} },
+      { "in": { "4391": [], "77": [" Red\n Team ", "red team", "Blue"] }, "ok": { "4391": [], "77": ["Red Team", "Blue"] } },
+      { "in": { "77": [""], "78": [" ", "Red"], "x": [], "../1": ["a"] }, "ok": { "78": ["Red"] } }
+    ],
     "matching": {
       "_about": "Which of these games (home, away) a list of teams picks (\"\": all teams), and which of them can be in a conference.",
       "games": [["Red Team", "Blue Team"], ["Blue Team II", "Green"], ["", ""]],
@@ -175,7 +180,7 @@
           { "league_id": "2", "league": "NBA", "title": "A vs D", "start": "2027-01-09T17:10:00Z" },
           { "league_id": "1", "league": "NFL", "title": "later", "start": "2027-01-09T17:30:01Z" }
         ],
-        "out": [["2027-01-09T17:10:00Z", "A vs D", "NBA", "2"], ["2027-01-09T17:30:00Z", "B vs C", "NFL", "1"]]
+        "out": [["2027-01-09T17:10:00Z", "A vs D", "NBA"], ["2027-01-09T17:30:00Z", "B vs C", "NFL"]]
       },
       {
         "about": "a conference is one item, a picked team's game its own",
@@ -189,10 +194,10 @@
           { "league_id": "2", "league": "NBA", "title": "c", "start": "2027-01-09T17:30:00Z", "conference": 1 }
         ],
         "out": [
-          ["2027-01-09T17:20:00Z", "alone", "NFL", "1"],
-          ["2027-01-09T17:30:00Z", "NFL conference", "2 games", "1"],
-          ["2027-01-09T17:30:00Z", "c", "NBA", "2"],
-          ["2027-01-09T17:30:00Z", "mine", "NFL", "1"]
+          ["2027-01-09T17:20:00Z", "alone", "NFL"],
+          ["2027-01-09T17:30:00Z", "NFL conference", "2 games"],
+          ["2027-01-09T17:30:00Z", "c", "NBA"],
+          ["2027-01-09T17:30:00Z", "mine", "NFL"]
         ]
       },
       {
@@ -200,7 +205,7 @@
         "now": "2027-01-10T00:50:00Z", "zone": "Europe/Berlin", "free_days": ["2027-01-09"],
         "entries": [],
         "games": [{ "league_id": "1", "league": "NFL", "title": "night", "start": "2027-01-10T01:20:00Z" }],
-        "out": [["2027-01-10T01:20:00Z", "night", "NFL", "1"]]
+        "out": [["2027-01-10T01:20:00Z", "night", "NFL"]]
       },
       {
         "about": "a stream-free day, also when it is still the day before in UTC",
@@ -223,9 +228,9 @@
         ],
         "games": [],
         "out": [
-          ["2027-01-09T18:45:00Z", "daily", "", "own"],
-          ["2027-01-09T19:00:00Z", "once", "Bring snacks", "own"],
-          ["2027-01-09T19:00:00Z", "weekly", "", "own"]
+          ["2027-01-09T18:45:00Z", "daily", ""],
+          ["2027-01-09T19:00:00Z", "once", "Bring snacks"],
+          ["2027-01-09T19:00:00Z", "weekly", ""]
         ]
       },
       {
@@ -233,14 +238,14 @@
         "now": "2027-07-03T17:45:00Z", "zone": "Europe/Berlin", "free_days": [],
         "entries": [{ "title": "Movie", "note": "", "day": "2027-01-09", "time": "20:00", "zone": "Europe/Berlin", "repeat": "weekly", "until": "" }],
         "games": [],
-        "out": [["2027-07-03T18:00:00Z", "Movie", "", "own"]]
+        "out": [["2027-07-03T18:00:00Z", "Movie", ""]]
       },
       {
         "about": "a time skipped by the clock change moves on by an hour",
         "now": "2027-03-28T01:10:00Z", "zone": "Europe/Berlin", "free_days": [],
         "entries": [{ "title": "Movie", "note": "", "day": "2027-03-28", "time": "02:30", "zone": "Europe/Berlin", "repeat": "", "until": "" }],
         "games": [],
-        "out": [["2027-03-28T01:30:00Z", "Movie", "", "own"]]
+        "out": [["2027-03-28T01:30:00Z", "Movie", ""]]
       },
       {
         "about": "midnight in another time zone; an unknown one counts as Phil's",
@@ -250,21 +255,128 @@
           { "title": "Nowhere", "note": "", "day": "2027-01-09", "time": "16:00", "zone": "Not/AZone", "repeat": "", "until": "" }
         ],
         "games": [],
-        "out": [["2027-01-09T15:00:00Z", "Nowhere", "", "own"], ["2027-01-09T15:00:00Z", "Tokyo", "", "own"]]
+        "out": [["2027-01-09T15:00:00Z", "Nowhere", ""], ["2027-01-09T15:00:00Z", "Tokyo", ""]]
+      },
+      {
+        "about": "what Phil doesn't stream only comes from an own calendar with reminders on",
+        "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [],
+        "games": [
+          { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "C vs D", "home": "C", "away": "D", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "E vs F", "home": "E", "away": "F", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 },
+          { "league_id": "2", "league": "NBA", "title": "X vs Y", "home": "X", "away": "Y", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 }
+        ],
+        "choices": { "reminders": true, "muted": [], "mine": false, "mine_muted": [], "games": { "1": [] } },
+        "out": [["2027-01-09T17:20:00Z", "A vs B", "NFL"]]
+      },
+      {
+        "about": "unticked leagues and own entries",
+        "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [
+          { "title": "Movie", "note": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+        ],
+        "games": [
+          { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "C vs D", "home": "C", "away": "D", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "E vs F", "home": "E", "away": "F", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 },
+          { "league_id": "2", "league": "NBA", "title": "X vs Y", "home": "X", "away": "Y", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 }
+        ],
+        "choices": { "reminders": true, "muted": ["1", "own"], "mine": false, "mine_muted": [], "games": {} },
+        "out": []
+      },
+      {
+        "about": "picked teams, once each, also those Phil streams",
+        "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [
+          { "title": "Movie", "note": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+        ],
+        "games": [
+          { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "C vs D", "home": "C", "away": "D", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "E vs F", "home": "E", "away": "F", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 },
+          { "league_id": "2", "league": "NBA", "title": "X vs Y", "home": "X", "away": "Y", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 }
+        ],
+        "choices": { "reminders": true, "muted": [], "mine": true, "mine_muted": [], "games": { "1": ["A", "D"] } },
+        "out": [["2027-01-09T17:20:00Z", "A vs B", "NFL"], ["2027-01-09T17:20:00Z", "C vs D", "NFL, not streamed by Phil"], ["2027-01-09T17:20:00Z", "Movie", ""]]
+      },
+      {
+        "about": "only the own calendar: no entries of Phil's, his streams still count as such",
+        "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [
+          { "title": "Movie", "note": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+        ],
+        "games": [
+          { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "C vs D", "home": "C", "away": "D", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "E vs F", "home": "E", "away": "F", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 },
+          { "league_id": "2", "league": "NBA", "title": "X vs Y", "home": "X", "away": "Y", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 }
+        ],
+        "choices": { "reminders": false, "muted": [], "mine": true, "mine_muted": [], "games": { "1": ["A", "D"] } },
+        "out": [["2027-01-09T17:20:00Z", "A vs B", "NFL"], ["2027-01-09T17:20:00Z", "C vs D", "NFL, not streamed by Phil"]]
+      },
+      {
+        "about": "a whole league: what Phil doesn't stream is a conference",
+        "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [],
+        "games": [
+          { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "C vs D", "home": "C", "away": "D", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "E vs F", "home": "E", "away": "F", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 },
+          { "league_id": "2", "league": "NBA", "title": "X vs Y", "home": "X", "away": "Y", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 }
+        ],
+        "choices": { "reminders": true, "muted": [], "mine": true, "mine_muted": [], "games": { "1": [], "2": [] } },
+        "out": [["2027-01-09T17:20:00Z", "A vs B", "NFL"], ["2027-01-09T17:20:00Z", "NFL conference", "2 games, not streamed by Phil"], ["2027-01-09T17:20:00Z", "X vs Y", "NBA, not streamed by Phil"]]
+      },
+      {
+        "about": "a league unticked for the streams, but not for the own calendar, and the other way round",
+        "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [],
+        "games": [
+          { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 0 },
+          { "league_id": "2", "league": "NBA", "title": "X vs Y", "home": "X", "away": "Y", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 }
+        ],
+        "choices": { "reminders": true, "muted": ["1"], "mine": true, "mine_muted": ["2"], "games": { "1": ["A"], "2": ["X"] } },
+        "out": [["2027-01-09T17:20:00Z", "A vs B", "NFL"]]
+      },
+      {
+        "about": "a picked team stands apart from Phil's conference",
+        "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": [],
+        "entries": [],
+        "games": [
+          { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 1 },
+          { "league_id": "1", "league": "NFL", "title": "C vs D", "home": "C", "away": "D", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 1 },
+          { "league_id": "1", "league": "NFL", "title": "E vs F", "home": "E", "away": "F", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 1 }
+        ],
+        "choices": { "reminders": true, "muted": [], "mine": true, "mine_muted": [], "games": { "1": ["A"] } },
+        "out": [["2027-01-09T17:20:00Z", "A vs B", "NFL"], ["2027-01-09T17:20:00Z", "NFL conference", "2 games"]]
+      },
+      {
+        "about": "on a stream-free day the own games still come, as not streamed",
+        "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": ["2027-01-09"],
+        "entries": [
+          { "title": "Movie", "note": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+        ],
+        "games": [
+          { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 0 },
+          { "league_id": "1", "league": "NFL", "title": "C vs D", "home": "C", "away": "D", "start": "2027-01-09T17:20:00Z", "streamed": 0, "conference": 0 }
+        ],
+        "choices": { "reminders": true, "muted": [], "mine": true, "mine_muted": [], "games": { "1": ["A"] } },
+        "out": [["2027-01-09T17:20:00Z", "A vs B", "NFL, not streamed by Phil"]]
       }
     ],
     "messages": [
       {
-        "items": [{ "start": 1800000000, "title": "A vs B", "detail": "NFL", "source": "1" }],
+        "items": [{ "start": 1800000000, "title": "A vs B", "detail": "NFL" }],
         "out": { "title": "A vs B", "body": "NFL", "at": 1800000000, "tag": "reminder-1800000000" }
       },
       {
         "items": [
-          { "start": 1800000000, "title": "A vs B", "detail": "NFL", "source": "1" },
-          { "start": 1800000000, "title": "C vs D", "detail": "NFL", "source": "1" },
-          { "start": 1800000000, "title": "Movie", "detail": "", "source": "own" },
-          { "start": 1800000000, "title": "x", "detail": "NBA", "source": "2" },
-          { "start": 1800000000, "title": "y", "detail": "NBA", "source": "2" }
+          { "start": 1800000000, "title": "A vs B", "detail": "NFL" },
+          { "start": 1800000000, "title": "C vs D", "detail": "NFL" },
+          { "start": 1800000000, "title": "Movie", "detail": "" },
+          { "start": 1800000000, "title": "x", "detail": "NBA" },
+          { "start": 1800000000, "title": "y", "detail": "NBA" }
         ],
         "out": { "title": "A vs B + C vs D + Movie + 2 more", "body": "NFL · NBA", "at": 1800000000, "tag": "reminder-1800000000" }
       }

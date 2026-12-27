@@ -9,6 +9,8 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
+use crate::calendar::Picks;
+
 /// Reminders go out this long before the start.
 pub const LEAD: u64 = 30 * 60;
 /// Titles (and details) in one notification.
@@ -26,16 +28,39 @@ pub struct Entry {
     pub until: String,
 }
 
-/// A game friends see, with a set time.
+/// A game with a set time.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Game {
     pub league_id: String,
     pub league: String,
     pub title: String,
+    #[serde(default)]
+    pub home: String,
+    #[serde(default)]
+    pub away: String,
     pub start: u64,
+    /// 1: in Phil's stream calendar.
+    #[serde(default = "one")]
+    pub streamed: i64,
     /// 1: shown because of "All teams" (see [`crate::calendar`]).
     #[serde(default)]
     pub conference: i64,
+}
+
+fn one() -> i64 {
+    1
+}
+
+/// What an account wants reminders for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+pub struct Wants {
+    /// Phil's streams, but not these leagues (and [`OWN`]).
+    pub reminders: bool,
+    pub muted: Vec<String>,
+    /// The games in the own calendar, but not these leagues.
+    pub mine: bool,
+    pub mine_muted: Vec<String>,
+    pub games: Picks,
 }
 
 /// Something that starts soon.
@@ -44,11 +69,12 @@ pub struct Item {
     pub start: u64,
     pub title: String,
     pub detail: String,
-    /// What friends can switch off: a league's number, or `own`.
-    pub source: String,
 }
 
+/// What stands for Phil's own entries in the list of leagues.
 pub const OWN: &str = "own";
+/// Follows the league of a game that is only in the friend's own calendar.
+const NOT_STREAMED: &str = ", not streamed by Phil";
 
 /// When an entry starts between `from` (not included) and `to`, if it does.
 fn starts(entry: &Entry, from: u64, to: u64, phils: &TimeZone) -> Option<u64> {
@@ -76,63 +102,78 @@ fn starts(entry: &Entry, from: u64, to: u64, phils: &TimeZone) -> Option<u64> {
         })
 }
 
-/// What starts in the next [`LEAD`] seconds, in order. `zone`: Phil's, for
-/// the stream-free days.
+/// What starts in the next [`LEAD`] seconds and is wanted, in order. `zone`:
+/// Phil's, for the stream-free days.
 pub fn soon(
     entries: &[Entry],
     games: &[Game],
     free_days: &[String],
     now: u64,
     zone: &TimeZone,
+    wants: &Wants,
 ) -> Vec<Item> {
     let to = now + LEAD;
-    let mut conferences: BTreeMap<(u64, &str), Vec<&Game>> = BTreeMap::new();
+    let is_free = |start: u64| {
+        let day = Timestamp::from_second(start as i64)
+            .map(|t| zone.to_datetime(t).date().to_string())
+            .unwrap_or_default();
+        free_days.contains(&day)
+    };
     let mut items = Vec::new();
-    let game_item = |g: &Game| Item {
+    let mut conferences: BTreeMap<(u64, &str, bool), Vec<&Game>> = BTreeMap::new();
+    let item = |g: &Game, title: String, detail: String, streamed: bool| Item {
         start: g.start,
-        title: g.title.clone(),
-        detail: g.league.clone(),
-        source: g.league_id.clone(),
+        title,
+        detail: detail + if streamed { "" } else { NOT_STREAMED },
     };
     for game in games.iter().filter(|g| g.start > now && g.start <= to) {
-        if game.conference == 0 {
-            items.push(game_item(game));
+        let id = &game.league_id;
+        let streamed = game.streamed != 0 && !is_free(game.start);
+        let picked = wants.games.get(id).filter(|teams| {
+            let plays = teams.contains(&game.home) || teams.contains(&game.away);
+            wants.mine && !wants.mine_muted.contains(id) && (teams.is_empty() || plays)
+        });
+        if !(streamed && wants.reminders && !wants.muted.contains(id)) && picked.is_none() {
+            continue;
+        }
+        let alone = picked.is_some_and(|teams| !teams.is_empty());
+        if alone || (streamed && game.conference == 0) {
+            items.push(item(
+                game,
+                game.title.clone(),
+                game.league.clone(),
+                streamed,
+            ));
         } else {
-            let key = (game.start, game.league_id.as_str());
+            let key = (game.start, id.as_str(), streamed);
             conferences.entry(key).or_default().push(game);
         }
     }
-    for games in conferences.values() {
-        items.push(match games.as_slice() {
-            [game] => game_item(game),
-            games => Item {
-                title: format!("{} conference", games[0].league),
-                detail: format!("{} games", games.len()),
-                ..game_item(games[0])
-            },
-        });
+    for ((_, _, streamed), games) in &conferences {
+        let g = games[0];
+        let (title, detail) = match games.len() {
+            1 => (g.title.clone(), g.league.clone()),
+            n => (format!("{} conference", g.league), format!("{n} games")),
+        };
+        items.push(item(g, title, detail, *streamed));
     }
-    items.extend(entries.iter().filter_map(|e| {
-        Some(Item {
-            start: starts(e, now, to, zone)?,
-            title: e.title.clone(),
-            detail: e.note.clone(),
-            source: OWN.into(),
-        })
-    }));
-    items.retain(|i| {
-        let day = Timestamp::from_second(i.start as i64)
-            .map(|t| zone.to_datetime(t).date().to_string())
-            .unwrap_or_default();
-        !free_days.contains(&day)
-    });
+    if wants.reminders && !wants.muted.iter().any(|m| m == OWN) {
+        items.extend(entries.iter().filter_map(|e| {
+            let start = starts(e, now, to, zone).filter(|&at| !is_free(at))?;
+            Some(Item {
+                start,
+                title: e.title.clone(),
+                detail: e.note.clone(),
+            })
+        }));
+    }
     items.sort();
     items
 }
 
 /// The notification for things that start at the same time (at least one).
 /// The browser adds the time, in its own time zone.
-pub fn message(items: &[&Item]) -> serde_json::Value {
+pub fn message(items: &[Item]) -> serde_json::Value {
     let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
     let mut title = titles[..titles.len().min(MAX_NAMED)].join(" + ");
     if titles.len() > MAX_NAMED {
@@ -181,19 +222,28 @@ mod tests {
             let entries: Vec<Entry> = get(case, "entries");
             let free: Vec<String> = get(case, "free_days");
             let zone = TimeZone::get(case["zone"].as_str().unwrap()).unwrap();
-            let items = soon(&entries, &games, &free, unix(&case["now"]), &zone);
+            let wants = match case.get("choices") {
+                Some(_) => get(case, "choices"),
+                None => Wants {
+                    reminders: true,
+                    muted: Vec::new(),
+                    mine: false,
+                    mine_muted: Vec::new(),
+                    games: Picks::new(),
+                },
+            };
+            let items = soon(&entries, &games, &free, unix(&case["now"]), &zone, &wants);
             let got: Vec<Value> = items
                 .iter()
                 .map(|i| {
                     let at = Timestamp::from_second(i.start as i64).unwrap();
-                    serde_json::json!([at.to_string(), i.title, i.detail, i.source])
+                    serde_json::json!([at.to_string(), i.title, i.detail])
                 })
                 .collect();
             assert_eq!(Value::from(got), case["out"], "{}", case["about"]);
         }
         for case in all["push"]["messages"].as_array().unwrap() {
             let items: Vec<Item> = get(case, "items");
-            let items: Vec<&Item> = items.iter().collect();
             assert_eq!(message(&items), case["out"], "{case}");
         }
     }

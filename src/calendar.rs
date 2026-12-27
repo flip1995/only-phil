@@ -6,12 +6,13 @@
 //! (`cloudflare/hosted/test-vectors.json`). The pages turn it into days in
 //! the visitor's time zone (`web/src/calendar.ts`).
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::db::{Db, DbError, Row, Stmt, text};
+use crate::db::{Db, DbError, Row, Stmt, int, text};
 use crate::net::date::{Date, unix_now};
 use crate::sql;
 
@@ -46,6 +47,7 @@ const BAD_TIME: &str = "Enter a valid time.";
 const NO_GAME: &str = "No such game.";
 const NO_ENTRY: &str = "No such entry.";
 const NO_LEAGUE: &str = "No such league.";
+const BAD_PICKS: &str = "Pick from up to 12 leagues.";
 const ENTRIES_FULL: &str = "The calendar is full. Delete old entries first.";
 const LEAGUES_FULL: &str = "That's the most leagues that fit into one night's update (12).";
 pub const NEEDS_HOSTING: &str = "Leagues need hosting: only the site's Worker looks up games.";
@@ -164,6 +166,25 @@ fn clean_teams(raw: &[String]) -> Result<Vec<String>, String> {
     Ok(teams)
 }
 
+/// A friend's own games: league numbers with team names; none: every game.
+pub type Picks = BTreeMap<String, Vec<String>>;
+
+fn clean_picks(raw: &Picks) -> Result<Picks, String> {
+    let mut picks = Picks::new();
+    for (id, teams) in raw.iter().filter(|(id, _)| is_id(id)) {
+        let mut cleaned = clean_teams(teams)?;
+        cleaned.retain(|t| !t.is_empty());
+        // Names that were all empty must not become every game.
+        if teams.is_empty() || !cleaned.is_empty() {
+            picks.insert(id.clone(), cleaned);
+        }
+    }
+    match picks.len() <= MAX_LEAGUES {
+        true => Ok(picks),
+        false => Err(BAD_PICKS.into()),
+    }
+}
+
 /// One of Phil's own entries, as sent by the page.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -237,6 +258,12 @@ const CONFERENCE: &str = "(SELECT (l.teams = '[]' OR EXISTS (SELECT 1 FROM json_
          AND (instr(lower(g.home), lower(t.value)) > 0 OR instr(lower(g.away), lower(t.value)) > 0)) \
        FROM calendar_games g JOIN calendar_leagues l ON l.id = g.league_id \
        WHERE g.id = calendar_shown.id) AS conference";
+/// A league's teams: those TheSportsDB named, and whoever plays in its games.
+const KNOWN_TEAMS: &str = "(SELECT json_group_array(team) FROM ( \
+       SELECT home AS team FROM calendar_games g WHERE g.league_id = l.id AND home <> '' \
+       UNION SELECT away FROM calendar_games g WHERE g.league_id = l.id AND away <> '' \
+       UNION SELECT value FROM calendar_teams t, json_each(t.teams) WHERE t.league_id = l.id ORDER BY 1 \
+     )) AS known_teams";
 const FREE_DAYS: &str = "SELECT day FROM calendar_free_days WHERE day >= ?1 ORDER BY day";
 
 fn days(rows: &[Row]) -> Vec<String> {
@@ -286,8 +313,84 @@ pub async fn for_friends(db: &Db) -> Result<Value, DbError> {
     }
 }
 
-/// For the reminders ([`crate::push`]): Phil's own entries, the games friends
-/// see that start after `from` and until `to` (Unix seconds), and the
+/// Leagues with their columns that are JSON lists read.
+fn leagues(rows: &[Row], lists: &[&str]) -> Vec<Value> {
+    rows.iter()
+        .map(|r| {
+            let mut league = r.clone();
+            for &column in lists {
+                let list = serde_json::from_str(&text(r, column)).unwrap_or_else(|_| json!([]));
+                league.insert(column.into(), list);
+            }
+            Value::Object(league)
+        })
+        .collect()
+}
+
+/// A friend's own calendar: whether it has Phil's streams, the games picked,
+/// and what there is to pick from. The page puts it together with
+/// [`for_friends`].
+pub async fn mine(db: &Db, name_key: &str) -> Result<Value, DbError> {
+    let (from, to) = window(unix_now());
+    let rows = db
+        .query(vec![
+            sql!(
+                "SELECT streams, games FROM calendar_choices WHERE name_key = ?1",
+                name_key
+            ),
+            sql!(format!(
+                "SELECT id, name, {KNOWN_TEAMS} FROM calendar_leagues l ORDER BY added, id"
+            )),
+            sql!(
+                "SELECT a.id, a.league, a.title, a.start, a.day, a.status, \
+                   json_array_length(p.value) = 0 AS conference \
+                 FROM calendar_choices c, json_each(c.games) p, calendar_all a \
+                 WHERE c.name_key = ?1 AND a.league_id = p.key \
+                   AND (json_array_length(p.value) = 0 \
+                     OR EXISTS (SELECT 1 FROM json_each(p.value) t WHERE t.value IN (a.home, a.away))) \
+                   AND a.start >= CAST(?2 AS INTEGER) AND a.start < CAST(?3 AS INTEGER) \
+                 ORDER BY a.start, a.title",
+                name_key,
+                from,
+                to
+            ),
+        ])
+        .await?;
+    let saved = rows[0].first();
+    let picks: Value = saved
+        .and_then(|r| serde_json::from_str(&text(r, "games")).ok())
+        .unwrap_or_else(|| json!({}));
+    Ok(json!({
+        "streams": saved.is_none_or(|r| int(r, "streams") != 0),
+        "picks": picks,
+        "leagues": leagues(&rows[1], &["known_teams"]),
+        "games": rows[2],
+    }))
+}
+
+/// What a friend wants in the own calendar.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Mine {
+    streams: bool,
+    picks: Picks,
+}
+
+pub async fn set_mine(db: &Db, name_key: &str, mine: &Mine) -> Result<(), String> {
+    let stmts = vec![
+        sql!("DELETE FROM calendar_choices WHERE name_key NOT IN (SELECT name_key FROM accounts)"),
+        sql!(
+            "INSERT INTO calendar_choices (name_key, streams, games) VALUES (?1, CAST(?2 AS INTEGER), ?3) \
+             ON CONFLICT (name_key) DO UPDATE SET streams = excluded.streams, games = excluded.games",
+            name_key,
+            u8::from(mine.streams),
+            json!(clean_picks(&mine.picks)?)
+        ),
+    ];
+    db.query(stmts).await.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// For the reminders ([`crate::push`]): Phil's own entries, the games that
+/// start after `from` and until `to` (Unix seconds), streamed or not, and the
 /// stream-free days.
 pub async fn starting(
     db: &Db,
@@ -298,15 +401,13 @@ pub async fn starting(
         .query(vec![
             sql!(ENTRIES),
             sql!(
-                format!(
-                    "SELECT id, league_id, league, title, start, {CONFERENCE} FROM calendar_shown \
+                "SELECT league_id, league, title, home, away, start, streamed, conference FROM calendar_all \
                      WHERE id IN (SELECT id FROM calendar_games \
                          WHERE start > CAST(?1 AS INTEGER) AND start <= CAST(?2 AS INTEGER) \
                        UNION SELECT game_id FROM calendar_edits \
                          WHERE start > CAST(?1 AS INTEGER) AND start <= CAST(?2 AS INTEGER)) \
                        AND start > CAST(?1 AS INTEGER) AND start <= CAST(?2 AS INTEGER) \
-                       AND hidden = 0 AND status = '' AND day = ''"
-                ),
+                       AND status = '' AND day = ''",
                 from,
                 to
             ),
@@ -339,35 +440,21 @@ pub async fn for_phil(db: &Db) -> Result<Value, DbError> {
                 to
             ),
             sql!(FREE_DAYS, day_before(now, 9)),
-            sql!(
-                "SELECT id, name, sport, teams, synced, error, (SELECT json_group_array(team) FROM ( \
-                   SELECT home AS team FROM calendar_games g WHERE g.league_id = l.id AND home <> '' \
-                   UNION SELECT away FROM calendar_games g WHERE g.league_id = l.id AND away <> '' ORDER BY 1 \
-                 )) AS known_teams FROM calendar_leagues l ORDER BY added, id"
-            ),
+            sql!(format!(
+                "SELECT id, name, sport, teams, synced, error, {KNOWN_TEAMS}, \
+                 COALESCE((SELECT at FROM calendar_teams t WHERE t.league_id = l.id), 0) AS teams_at \
+                 FROM calendar_leagues l ORDER BY added, id"
+            )),
             sql!("SELECT 1 AS n FROM site WHERE key = ?1", KEY_SETTING),
         ])
         .await?;
-    let list = |r: &Row, column: &str| {
-        serde_json::from_str::<Value>(&text(r, column)).unwrap_or_else(|_| json!([]))
-    };
-    let leagues: Vec<Value> = rows[3]
-        .iter()
-        .map(|r| {
-            let mut league = r.clone();
-            for column in ["teams", "known_teams"] {
-                league.insert(column.into(), list(r, column));
-            }
-            Value::Object(league)
-        })
-        .collect();
     Ok(json!({
         "hosted": db.is_hosted(),
         "own_key": !rows[4].is_empty(),
         "entries": rows[0],
         "games": rows[1],
         "free_days": days(&rows[2]),
-        "leagues": leagues,
+        "leagues": leagues(&rows[3], &["teams", "known_teams"]),
     }))
 }
 
@@ -513,6 +600,7 @@ pub async fn delete_league(db: &Db, id: &str) -> Result<(), String> {
             id
         ),
         sql!("DELETE FROM calendar_games WHERE league_id = ?1", id),
+        sql!("DELETE FROM calendar_teams WHERE league_id = ?1", id),
     ];
     write(db, stmts, Some(NO_LEAGUE)).await
 }
@@ -619,7 +707,7 @@ pub async fn sync(db: &Db, site: &str, id: &str) -> Answer {
     ask_worker(db, site, json!({ "do": "sync", "league": id })).await
 }
 
-/// Names all teams of a league.
+/// Names all teams of a league; the Worker saves them.
 pub async fn league_teams(db: &Db, site: &str, id: &str) -> Answer {
     if !is_id(id) {
         return problem(400, NO_LEAGUE);
@@ -669,7 +757,7 @@ pub async fn add_league(db: &Db, site: &str, link: &str, teams: &[String]) -> An
 mod tests {
     use super::*;
     use crate::db::d1::{D1Config, fake};
-    use crate::db::{int, schema, store};
+    use crate::db::{schema, store};
     use std::sync::Arc;
 
     async fn db() -> Arc<Db> {
@@ -745,6 +833,10 @@ mod tests {
         for case in v["teams"].as_array().unwrap() {
             let teams: Vec<String> = serde_json::from_value(case["in"].clone()).unwrap();
             assert_eq!(json!(clean_teams(&teams).unwrap()), case["ok"]);
+        }
+        for case in v["picks"].as_array().unwrap() {
+            let picks: Picks = serde_json::from_value(case["in"].clone()).unwrap();
+            assert_eq!(json!(clean_picks(&picks).unwrap()), case["ok"], "{case}");
         }
         let m = &v["matching"];
         for case in m["cases"].as_array().unwrap() {
@@ -869,6 +961,68 @@ mod tests {
         delete_league(&db, "1").await.unwrap();
         assert!(ids(&for_phil(&db).await.unwrap()).is_empty());
         assert_eq!(delete_league(&db, "1").await.unwrap_err(), NO_LEAGUE);
+    }
+
+    #[tokio::test]
+    async fn an_own_calendar() {
+        let db = db().await;
+        let start = unix_now() + 3600;
+        league(&db, "1", &["Red"]).await;
+        league(&db, "2", &[]).await;
+        game(&db, "10", "1", "Red", "Blue", start).await;
+        game(&db, "11", "1", "Green", "Pink", start + 1).await;
+        game(&db, "12", "1", "Grey", "Black", start + 2).await;
+        game(&db, "20", "2", "X", "Y", start + 3).await;
+        db.rows(sql!(
+            "INSERT INTO calendar_teams (league_id, teams) VALUES ('1', '[\"Blue\",\"White\"]')"
+        ))
+        .await
+        .unwrap();
+        db.rows(sql!(
+            "INSERT INTO accounts (name_key, username, hash) VALUES ('max', 'Max', 'x')"
+        ))
+        .await
+        .unwrap();
+        let before = mine(&db, "max").await.unwrap();
+        assert_eq!(before["streams"], true);
+        assert_eq!(
+            (&before["picks"], &before["games"]),
+            (&json!({}), &json!([]))
+        );
+        assert_eq!(
+            before["leagues"][0]["known_teams"],
+            json!(["Black", "Blue", "Green", "Grey", "Pink", "Red", "White"])
+        );
+        let set = |streams: bool, picks: Value| Mine {
+            streams,
+            picks: serde_json::from_value(picks).unwrap(),
+        };
+        let picks = json!({ "1": ["Blue", "Pink"], "2": [] });
+        set_mine(&db, "max", &set(false, picks.clone()))
+            .await
+            .unwrap();
+        // Phil's hidden game is still played.
+        edit_game(
+            &db,
+            "10",
+            serde_json::from_value(json!({ "hidden": true })).unwrap(),
+        )
+        .await
+        .unwrap();
+        let after = mine(&db, "max").await.unwrap();
+        assert_eq!(ids(&after), ["10", "11", "20"]);
+        assert_eq!(
+            (&after["streams"], &after["picks"]),
+            (&json!(false), &picks)
+        );
+        let conference = |i: usize| after["games"][i]["conference"].clone();
+        assert_eq!((conference(0), conference(2)), (json!(0), json!(1)));
+        assert_eq!(ids(&for_friends(&db).await.unwrap()), ["20"], "only theirs");
+        assert_eq!(mine(&db, "anna").await.unwrap()["picks"], json!({}));
+        let many: serde_json::Map<_, _> = (0..13).map(|i| (i.to_string(), json!([]))).collect();
+        assert!(set_mine(&db, "max", &set(true, many.into())).await.is_err());
+        delete_league(&db, "1").await.unwrap();
+        assert_eq!(ids(&mine(&db, "max").await.unwrap()), ["20"]);
     }
 
     /// Leagues go through the Worker, with a one-time ticket.

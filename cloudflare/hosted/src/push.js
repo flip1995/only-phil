@@ -3,7 +3,7 @@
 // calendar entries always come from here, a few each minute; "Phil is live"
 // comes from the PC. Both sides do the same (src/push in the app).
 
-import { CONFERENCE, ENTRIES, FREE_DAYS } from "./calendar.js";
+import { ENTRIES, FREE_DAYS } from "./calendar.js";
 import { DAY_SECS, dayOf, isId } from "./calendar-rules.js";
 import { decode64, json, now, sha256Hex, tablesMissing } from "./helpers.js";
 import { IDLE_SECS } from "./logins.js";
@@ -193,15 +193,15 @@ async function sendReminders(db) {
   const oldest = t - IDLE_SECS;
   const [settings, wanted, entries, games, free] = await db.batch([
     db.prepare("SELECT key, value FROM site WHERE key IN ('active', 'tz', 'zone')"),
-    db.prepare(`SELECT 1 FROM ${DEVICES} AND reminders = 1 LIMIT 1`).bind(oldest),
+    db.prepare(`SELECT 1 FROM ${DEVICES} AND (reminders = 1 OR mine = 1) LIMIT 1`).bind(oldest),
     db.prepare(ENTRIES),
     // By the start first: the view alone would read every game, every minute.
     db
       .prepare(
-        `SELECT id, league_id, league, title, start, ${CONFERENCE} FROM calendar_shown
+        `SELECT league_id, league, title, home, away, start, streamed, conference FROM calendar_all
          WHERE id IN (SELECT id FROM calendar_games WHERE start > ?1 AND start <= ?2
            UNION SELECT game_id FROM calendar_edits WHERE start > ?1 AND start <= ?2)
-         AND start > ?1 AND start <= ?2 AND hidden = 0 AND status = '' AND day = ''`,
+         AND start > ?1 AND start <= ?2 AND status = '' AND day = ''`,
       )
       .bind(t, to),
     db.prepare(FREE_DAYS).bind(dayOf(t - 2 * DAY_SECS)),
@@ -211,32 +211,54 @@ async function sendReminders(db) {
   if (site.active !== "1" || !wanted.results.length) return;
   const calendar = { entries: entries.results, games: games.results, free_days: free.results.map((r) => r.day) };
   if (!calendar.entries.length && !calendar.games.length) return;
-  const items = soon(calendar, t, philsZone(site));
+  const zone = philsZone(site);
+  const { results: devices } = await db
+    .prepare(
+      `SELECT endpoint, reminded, reminders, muted, mine, mine_muted, games FROM ${DEVICES} AND (reminders = 1 OR mine = 1)
+       ORDER BY endpoint`,
+    )
+    .bind(oldest)
+    .all();
+  // What is due, by start; the same choices have to be looked at only once.
+  const known = new Map();
+  for (const d of devices) {
+    const key = [d.reminders, d.muted, d.mine, d.mine_muted, d.games].join("|");
+    if (!known.has(key)) known.set(key, dueByStart(calendar, t, zone, d));
+    d.due = known.get(key);
+  }
+  const starts = new Set([...known.values()].flatMap((due) => [...due.keys()]));
 
   let left = PER_RUN;
-  for (const start of new Set(items.map((i) => i.start))) {
+  for (const start of [...starts].sort((a, b) => a - b)) {
     if (!left) return;
-    const together = items.filter((i) => i.start === start);
-    const sources = JSON.stringify([...new Set(together.map((i) => i.source))]);
+    const wanting = devices.filter((d) => d.reminded < start && d.due.has(start)).slice(0, left);
+    if (!wanting.length) continue;
     // Claimed before sending, so nobody gets one twice.
     const { results } = await db
       .prepare(
-        `UPDATE push_subscriptions SET reminded = ?2 WHERE endpoint IN (
-           SELECT endpoint FROM ${DEVICES} AND reminders = 1 AND reminded < ?2
-             AND EXISTS (SELECT 1 FROM json_each(?3) WHERE value NOT IN (SELECT value FROM json_each(muted)))
-           LIMIT ?4)
-         RETURNING endpoint, p256dh, auth,
-           (SELECT muted FROM push_devices d WHERE d.endpoint = push_subscriptions.endpoint) AS muted`,
+        `UPDATE push_subscriptions SET reminded = ?1 WHERE endpoint IN (SELECT value FROM json_each(?2)) AND reminded < ?1
+         RETURNING endpoint, p256dh, auth`,
       )
-      .bind(oldest, start, sources, left)
+      .bind(start, JSON.stringify(wanting.map((d) => d.endpoint)))
       .all();
     left -= results.length;
-    const pairs = results.map((r) => {
-      const muted = JSON.parse(r.muted);
-      return [r, message(together.filter((i) => !muted.includes(i.source)))];
-    });
-    await send(db, pairs, Math.max(60, start - t));
+    const messages = new Map(wanting.map((d) => [d.endpoint, message(d.due.get(start))]));
+    await send(db, results.map((r) => [r, messages.get(r.endpoint)]), Math.max(60, start - t));
   }
+}
+
+/** What a device (a `push_devices` row) wants to be reminded of now: start -> items. */
+function dueByStart(calendar, t, zone, d) {
+  const wants = {
+    reminders: !!d.reminders,
+    muted: JSON.parse(d.muted),
+    mine: !!d.mine,
+    mine_muted: JSON.parse(d.mine_muted),
+    games: JSON.parse(d.games),
+  };
+  const due = new Map();
+  for (const item of soon(calendar, t, zone, wants)) due.set(item.start, [...(due.get(item.start) ?? []), item]);
+  return due;
 }
 
 /** Phil's time zone, for the stream-free days. */
@@ -277,13 +299,27 @@ export async function pushApi(db, method, path, body, sessionToken, account) {
 async function pushAction(db, method, path, body, { session, login }, nameKey) {
   const refuse = (error) => json({ error }, 400);
   if (method === "GET" && path === "") {
-    const [leagues, rows] = await db.batch([
+    const [leagues, own, saved, savedMine] = await db.batch([
       db.prepare("SELECT id, name FROM calendar_leagues ORDER BY added, id"),
+      db
+        .prepare(
+          `SELECT id, name FROM calendar_leagues WHERE id IN
+           (SELECT p.key FROM calendar_choices c, json_each(c.games) p WHERE c.name_key = ?1) ORDER BY added, id`,
+        )
+        .bind(nameKey),
       db.prepare("SELECT live, reminders, muted FROM push_choices WHERE name_key = ?1").bind(nameKey),
+      db.prepare("SELECT remind, muted FROM calendar_choices WHERE name_key = ?1").bind(nameKey),
     ]);
-    const { live, reminders, muted } = rows.results[0] ?? { live: 1, reminders: 1, muted: "[]" };
-    const choices = { live: !!live, reminders: !!reminders, muted: JSON.parse(muted) };
-    return json({ key: (await siteKeys(db)).public, leagues: leagues.results, choices });
+    const { live, reminders, muted } = saved.results[0] ?? { live: 1, reminders: 1, muted: "[]" };
+    const mine = savedMine.results[0] ?? { remind: 0, muted: "[]" };
+    const choices = {
+      live: !!live,
+      reminders: !!reminders,
+      muted: JSON.parse(muted),
+      mine: !!mine.remind,
+      mine_muted: JSON.parse(mine.muted),
+    };
+    return json({ key: (await siteKeys(db)).public, leagues: leagues.results, my_leagues: own.results, choices });
   }
   if (method !== "POST") return null;
   if (path === "/off") {
@@ -291,7 +327,7 @@ async function pushAction(db, method, path, body, { session, login }, nameKey) {
     return json({ ok: true });
   }
   if (path === "/choices") {
-    const muted = Array.isArray(body.muted) ? body.muted.filter((m) => m === OWN || isId(m)).slice(0, MAX_MUTED) : [];
+    const sources = (list) => JSON.stringify(Array.isArray(list) ? list.filter((m) => m === OWN || isId(m)).slice(0, MAX_MUTED) : []);
     await db.batch([
       db.prepare("DELETE FROM push_choices WHERE name_key NOT IN (SELECT name_key FROM accounts)"),
       db
@@ -299,7 +335,13 @@ async function pushAction(db, method, path, body, { session, login }, nameKey) {
           `INSERT INTO push_choices (name_key, live, reminders, muted) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (name_key)
            DO UPDATE SET live = excluded.live, reminders = excluded.reminders, muted = excluded.muted`,
         )
-        .bind(nameKey, flag(body.live), flag(body.reminders), JSON.stringify(muted)),
+        .bind(nameKey, flag(body.live), flag(body.reminders), sources(body.muted)),
+      db
+        .prepare(
+          `INSERT INTO calendar_choices (name_key, remind, muted) VALUES (?1, ?2, ?3)
+           ON CONFLICT (name_key) DO UPDATE SET remind = excluded.remind, muted = excluded.muted`,
+        )
+        .bind(nameKey, flag(body.mine), sources(body.mine_muted)),
     ]);
     return json({ ok: true });
   }

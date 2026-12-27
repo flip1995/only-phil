@@ -4,6 +4,7 @@
 import {
   CALENDAR,
   cleanEntry,
+  cleanPicks,
   cleanTeams,
   cleanText,
   DAY_SECS,
@@ -24,12 +25,18 @@ import { askSportsDb, KEY_SETTING, leagueName, leagueTeams, lookUpLeague, sports
 export const ENTRIES = "SELECT id, title, note, day, time, zone, repeat, until FROM calendar_entries ORDER BY day, time, id";
 export const FREE_DAYS = "SELECT day FROM calendar_free_days WHERE day >= ?1 ORDER BY day";
 
+/** A league's teams: those TheSportsDB named, and whoever plays in its games. */
+const KNOWN_TEAMS = `(SELECT json_group_array(team) FROM (
+  SELECT home AS team FROM calendar_games g WHERE g.league_id = l.id AND home <> ''
+  UNION SELECT away FROM calendar_games g WHERE g.league_id = l.id AND away <> ''
+  UNION SELECT value FROM calendar_teams t, json_each(t.teams) WHERE t.league_id = l.id ORDER BY 1
+)) AS known_teams`;
 
 /**
  * 1: shown because of "All teams", not for a picked team. Such games at the
  * same time become one entry, the conference (web/src/calendar-days.ts).
  */
-export const CONFERENCE = `(SELECT (l.teams = '[]' OR EXISTS (SELECT 1 FROM json_each(l.teams) WHERE value = ''))
+const CONFERENCE = `(SELECT (l.teams = '[]' OR EXISTS (SELECT 1 FROM json_each(l.teams) WHERE value = ''))
   AND NOT EXISTS (SELECT 1 FROM json_each(l.teams) t WHERE t.value <> ''
     AND (instr(lower(g.home), lower(t.value)) > 0 OR instr(lower(g.away), lower(t.value)) > 0))
   FROM calendar_games g JOIN calendar_leagues l ON l.id = g.league_id WHERE g.id = calendar_shown.id) AS conference`;
@@ -55,6 +62,65 @@ export async function friendsCalendar(db) {
   }
 }
 
+/** `/api/calendar/mine`: a friend's own calendar (as `mine` and `set_mine` in src/calendar.rs); null: no such request. */
+export async function myCalendar(db, method, body, nameKey) {
+  try {
+    if (method === "POST") {
+      const { picks, error } = cleanPicks(body.picks);
+      if (error) return json({ error }, 400);
+      await db.batch([
+        db.prepare("DELETE FROM calendar_choices WHERE name_key NOT IN (SELECT name_key FROM accounts)"),
+        db
+          .prepare(
+            `INSERT INTO calendar_choices (name_key, streams, games) VALUES (?1, ?2, ?3)
+             ON CONFLICT (name_key) DO UPDATE SET streams = excluded.streams, games = excluded.games`,
+          )
+          .bind(nameKey, body.streams ? 1 : 0, JSON.stringify(picks)),
+      ]);
+      return json({ ok: true });
+    }
+    if (method !== "GET") return null;
+    const t = now();
+    const [saved, leagues, games] = await db.batch([
+      db.prepare("SELECT streams, games FROM calendar_choices WHERE name_key = ?1").bind(nameKey),
+      db.prepare(`SELECT id, name, ${KNOWN_TEAMS} FROM calendar_leagues l ORDER BY added, id`),
+      db
+        .prepare(
+          `SELECT a.id, a.league, a.title, a.start, a.day, a.status, json_array_length(p.value) = 0 AS conference
+           FROM calendar_choices c, json_each(c.games) p, calendar_all a
+           WHERE c.name_key = ?1 AND a.league_id = p.key
+             AND (json_array_length(p.value) = 0
+               OR EXISTS (SELECT 1 FROM json_each(p.value) t WHERE t.value IN (a.home, a.away)))
+             AND a.start >= ?2 AND a.start < ?3 ORDER BY a.start, a.title`,
+        )
+        .bind(nameKey, t - 9 * DAY_SECS, t + 16 * DAY_SECS),
+    ]);
+    const { streams, games: picks } = saved.results[0] ?? { streams: 1, games: "{}" };
+    return json({
+      streams: !!streams,
+      picks: JSON.parse(picks),
+      leagues: leagues.results.map((l) => ({ ...l, known_teams: JSON.parse(l.known_teams) })),
+      games: games.results,
+    });
+  } catch (e) {
+    if (tablesMissing(e)) return json({ error: CALENDAR.noTables }, 503);
+    throw e;
+  }
+}
+
+/** Asks TheSportsDB for a league's teams and saves them: only when Phil wants it. */
+async function updateTeams(db, site, id) {
+  const answer = await askSportsDb(() => leagueTeams(sportsDb(site), id));
+  if (!answer.ok) return answer;
+  const { teams } = await answer.json();
+  // No answer worth keeping: the list from before stays.
+  if (!teams.length) return json({ teams });
+  const save = `INSERT INTO calendar_teams (league_id, teams, at) SELECT id, ?2, ?3 FROM calendar_leagues WHERE id = ?1
+    ON CONFLICT (league_id) DO UPDATE SET teams = excluded.teams, at = excluded.at`;
+  await db.batch([db.prepare(save).bind(id, JSON.stringify(teams), now()), bump(db)]);
+  return json({ teams });
+}
+
 /** Everything, for the admin page (as `for_phil` in src/calendar.rs). */
 async function philsCalendar(db, site) {
   const t = now();
@@ -68,10 +134,9 @@ async function philsCalendar(db, site) {
       .bind(t - 9 * DAY_SECS, t + 16 * DAY_SECS),
     db.prepare(FREE_DAYS).bind(dayOf(t - 9 * DAY_SECS)),
     db.prepare(
-      `SELECT id, name, sport, teams, synced, error, (SELECT json_group_array(team) FROM (
-         SELECT home AS team FROM calendar_games g WHERE g.league_id = l.id AND home <> ''
-         UNION SELECT away FROM calendar_games g WHERE g.league_id = l.id AND away <> '' ORDER BY 1
-       )) AS known_teams FROM calendar_leagues l ORDER BY added, id`,
+      `SELECT id, name, sport, teams, synced, error, ${KNOWN_TEAMS},
+         COALESCE((SELECT at FROM calendar_teams t WHERE t.league_id = l.id), 0) AS teams_at
+       FROM calendar_leagues l ORDER BY added, id`,
     ),
   ]);
   return {
@@ -209,11 +274,12 @@ async function calendarAction(method, path, body, db, site, ctx) {
       [
         db.prepare("DELETE FROM calendar_leagues WHERE id = ?1 RETURNING id").bind(id),
         db.prepare("DELETE FROM calendar_games WHERE league_id = ?1").bind(id),
+        db.prepare("DELETE FROM calendar_teams WHERE league_id = ?1").bind(id),
       ],
       CALENDAR.noLeague,
     );
   }
-  if (kind === "leagues" && post && action === "/teams") return askSportsDb(() => leagueTeams(sportsDb(site), id));
+  if (kind === "leagues" && post && action === "/teams") return updateTeams(db, site, id);
   if (kind === "leagues" && post && action) return syncNow(db, site, id, ctx);
   if (kind === "leagues" && post) {
     const teams = cleanTeams(body.teams);
@@ -244,7 +310,7 @@ export async function runForPc(request, env, ctx) {
     const site = await siteValues(db);
     if (body.do === "name") return await askSportsDb(() => leagueName(sportsDb(site), body.league));
     if (body.do === "lookup") return await askSportsDb(() => lookUpLeague(sportsDb(site), body.league));
-    if (body.do === "teams") return await askSportsDb(() => leagueTeams(sportsDb(site), body.league));
+    if (body.do === "teams") return await updateTeams(db, site, body.league);
     if (body.do === "sync") return await syncNow(db, site, body.league, ctx);
     return json({ error: "Not found." }, 404);
   } catch (e) {

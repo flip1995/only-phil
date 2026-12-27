@@ -20,6 +20,7 @@ export const CALENDAR = {
   repeat: "Repeat daily, weekly or not at all.",
   until: "The repeat ends before it starts.",
   days: "Pick valid days.",
+  picks: `Pick from up to ${MAX_LEAGUES} leagues.`,
   teams: `Pick up to ${MAX_TEAMS} teams.`,
   league: "Paste a league's address from thesportsdb.com, or its number.",
   time: "Enter a valid time.",
@@ -73,6 +74,20 @@ export function cleanTeams(raw) {
   }
   if (teams.size > MAX_TEAMS) return null;
   return [...(teams.size && raw.includes("") ? [""] : []), ...teams.values()];
+}
+
+/** A friend's own games, cleaned: `{ picks }` (league numbers with team names; none: every game) or `{ error }`. */
+export function cleanPicks(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: CALENDAR.picks };
+  const picks = {};
+  for (const [id, names] of Object.entries(raw)) {
+    if (!isId(id)) continue;
+    const teams = cleanTeams(names)?.filter(Boolean);
+    if (!teams) return { error: CALENDAR.teams };
+    // Names that were all empty must not become every game.
+    if (!names.length || teams.length) picks[id] = teams;
+  }
+  return Object.keys(picks).length > MAX_LEAGUES ? { error: CALENDAR.picks } : { picks };
 }
 
 /** One of Phil's own entries, cleaned, or `{ error }`. */

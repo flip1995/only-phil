@@ -6,7 +6,10 @@ const DAY_MS = 24 * 3600 * 1000;
 export const LEAD_SECS = 30 * 60;
 /** Titles (and details) in one notification. */
 const MAX_NAMED = 3;
+/** Stands for Phil's own entries in a list of leagues. */
 export const OWN = "own";
+/** Follows the league of a game that is only in the friend's own calendar. */
+const NOT_STREAMED = ", not streamed by Phil";
 
 const formats = new Map();
 
@@ -67,32 +70,49 @@ function starts(entry, from, to, philsZone) {
 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-/** What starts in the next LEAD_SECS, in order: `{ start, title, detail, source }`. `zone`: Phil's. */
-export function soon({ entries, games, free_days }, now, zone) {
+/** Phil's streams, no own calendar. */
+const STREAMS = { reminders: true, muted: [], mine: false, mine_muted: [], games: {} };
+
+/**
+ * What starts in the next LEAD_SECS and is wanted, in order: `{ start, title,
+ * detail }`. `zone`: Phil's. `wants`: Phil's streams (`reminders`, without the
+ * leagues in `muted`, which can have OWN for his entries) and the own calendar
+ * (`mine`, without `mine_muted`; `games`: leagues with team names, none: all).
+ */
+export function soon({ entries, games, free_days }, now, zone, wants = STREAMS) {
   const to = now + LEAD_SECS;
+  const isFree = (start) => free_days.length > 0 && free_days.includes(dayText(wallClock(start * 1000, zone)));
   const items = [];
-  const gameItem = (g) => ({ start: g.start, title: g.title, detail: g.league, source: g.league_id });
+  const add = ({ start }, title, detail, streamed) => items.push({ start, title, detail: detail + (streamed ? "" : NOT_STREAMED) });
   const conferences = new Map();
   for (const game of games) {
-    if (game.start <= now || game.start > to) continue;
-    if (!game.conference) {
-      items.push(gameItem(game));
+    const { start, league_id: id, home, away } = game;
+    if (start <= now || start > to) continue;
+    const streamed = !!(game.streamed ?? 1) && !isFree(start);
+    const teams = wants.mine && !wants.mine_muted.includes(id) ? wants.games[id] : undefined;
+    const picked = !!teams && (!teams.length || teams.includes(home) || teams.includes(away));
+    if (!(streamed && wants.reminders && !wants.muted.includes(id)) && !picked) continue;
+    if ((picked && teams.length) || (streamed && !game.conference)) {
+      add(game, game.title, game.league, streamed);
       continue;
     }
-    const key = `${game.start}|${game.league_id}`;
-    conferences.set(key, [...(conferences.get(key) ?? []), game]);
+    const key = `${start}|${id}|${streamed}`;
+    const conference = conferences.get(key) ?? { streamed, list: [] };
+    conference.list.push(game);
+    conferences.set(key, conference);
   }
-  for (const list of conferences.values()) {
-    const item = gameItem(list[0]);
-    items.push(list.length > 1 ? { ...item, title: `${list[0].league} conference`, detail: `${list.length} games` } : item);
+  for (const { streamed, list } of conferences.values()) {
+    const [game] = list;
+    if (list.length > 1) add(game, `${game.league} conference`, `${list.length} games`, streamed);
+    else add(game, game.title, game.league, streamed);
   }
-  for (const entry of entries) {
-    const start = starts(entry, now, to, zone);
-    if (start) items.push({ start, title: entry.title, detail: entry.note, source: OWN });
+  if (wants.reminders && !wants.muted.includes(OWN)) {
+    for (const entry of entries) {
+      const start = starts(entry, now, to, zone);
+      if (start && !isFree(start)) add({ start }, entry.title, entry.note, true);
+    }
   }
-  return items
-    .filter((i) => !free_days.length || !free_days.includes(dayText(wallClock(i.start * 1000, zone))))
-    .sort((a, b) => a.start - b.start || compare(a.title, b.title) || compare(a.detail, b.detail) || compare(a.source, b.source));
+  return items.sort((a, b) => a.start - b.start || compare(a.title, b.title) || compare(a.detail, b.detail));
 }
 
 /** The notification for things that start at the same time. The browser adds the time. */

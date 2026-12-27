@@ -6,12 +6,13 @@ import { createDecipheriv, createECDH, createHash, createHmac, createPublicKey, 
 import { readFileSync } from "node:fs";
 import { Miniflare } from "miniflare";
 import { workerModules } from "./modules.mjs";
+import { cleanPicks } from "../src/calendar-rules.js";
 import { encrypt, pushService } from "../src/push.js";
 import { message, soon } from "../src/reminders.js";
 
 const dir = new URL("..", import.meta.url);
 const vectors = JSON.parse(readFileSync(new URL("test-vectors.json", dir), "utf8"));
-const schemas = ["001_init", "002_calendar", "003_push"].map((name) =>
+const schemas = ["001_init", "002_calendar", "003_push", "004_my_calendar"].map((name) =>
   readFileSync(new URL(`../../src/db/schema/${name}.sql`, dir), "utf8"),
 );
 const b64 = (text) => Buffer.from(text).toString("base64");
@@ -66,7 +67,7 @@ async function setup({ active = true, calendar = true } = {}) {
   });
   const db = await mf.getD1Database("DB");
   const statements = schemas
-    .slice(0, calendar ? 3 : 1)
+    .slice(0, calendar ? undefined : 1)
     .join("\n")
     .split("\n")
     .map((line) => line.split("--")[0])
@@ -1023,7 +1024,7 @@ test("calendar: looks to the end of next week, but not at empty days", async () 
 });
 
 test("calendar: all teams of a league, also without games this week", async () => {
-  const { mf, pc, cal } = await calendarSetup();
+  const { mf, db, pc, cal } = await calendarSetup();
   try {
     const later = seconds() + 20 * DAY;
     const last = { intRound: "4" };
@@ -1035,6 +1036,20 @@ test("calendar: all teams of a league, also without games this week", async () =
     pc.sports = () => new Response("", { status: 503 });
     assert.equal((await cal("/leagues/79/teams", {})).status, 502);
     assert.equal((await cal("/games/77/teams", {})).status, 404);
+
+    // Saved for the next time, and only asked for when Phil wants it.
+    pc.asked.length = 0;
+    const [league] = (await cal("")).json.leagues;
+    assert.equal(league.known_teams.length, 6);
+    assert.ok(league.teams_at > 0);
+    pc.sports = sportsDbWith([event(9, seconds() + 3600)]);
+    await cal("/leagues/77/sync", {});
+    const after = (await cal("")).json.leagues[0];
+    assert.equal(after.teams_at, league.teams_at, "an update leaves the list alone");
+    assert.equal(after.known_teams.length, 8, "with the teams of its games");
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM calendar_teams").first()).n, 1, "none for unknown leagues");
+    await cal("/leagues/77", undefined, "DELETE");
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM calendar_teams").first()).n, 0);
   } finally {
     await mf.dispose();
   }
@@ -1052,6 +1067,57 @@ test("calendar: hidden games stay with Phil", async () => {
     assert.equal(games[0].conference, 1);
     await cal("/leagues/77", { teams: ["Home 2"] });
     assert.equal((await cal("")).json.games[0].conference, 0);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("calendar: a friend's own calendar", async () => {
+  const { mf, db, pc, cal } = await calendarSetup();
+  try {
+    for (const { in: raw, ok } of vectors.calendar.picks) assert.deepEqual(cleanPicks(raw), { picks: ok });
+    const t = seconds() + 3600;
+    pc.sports = sportsDbWith([event(1, t), event(2, t + 60), event(3, t + 120)]);
+    await cal("/leagues/77/sync", {});
+    await cal("/leagues/77", { teams: ["Home 1"] });
+    const mine = "/api/calendar/mine";
+    const guest = await loggedIn(mf);
+    assert.equal((await guest.call(mine)).status, 401, "needs an account");
+    const b = await friend(mf, "Max");
+    const before = (await b.call(mine)).json;
+    assert.deepEqual([before.streams, before.picks, before.games], [true, {}, []]);
+    assert.deepEqual(before.leagues, [{ id: "77", name: "Some League", known_teams: ["Away 1", "Away 2", "Away 3", "Home 1", "Home 2", "Home 3"] }]);
+
+    const picks = { 77: ["Away 1", "Home 3"] };
+    assert.equal((await b.call(mine, { streams: false, picks })).status, 200);
+    await cal("/games/1", { hidden: true });
+    const after = (await b.call(mine)).json;
+    assert.deepEqual([after.streams, after.picks], [false, picks]);
+    assert.deepEqual(after.games.map((g) => [g.id, g.conference]), [["1", 0], ["3", 0]], "also what Phil hides");
+    assert.deepEqual((await guest.call("/api/calendar")).json.games, [], "everybody else sees Phil's calendar");
+    await b.call(mine, { streams: true, picks: { 77: [] } });
+    assert.deepEqual((await b.call(mine)).json.games.map((g) => g.conference), [1, 1, 1]);
+    const many = Object.fromEntries(Array.from({ length: 13 }, (_, i) => [i, []]));
+    for (const bad of [undefined, [], { 77: "x" }, { 77: Array.from({ length: 41 }, (_, i) => `T${i}`) }, many]) {
+      assert.equal((await b.call(mine, { streams: true, picks: bad })).status, 400);
+    }
+
+    // Reminders: only once they are on for the own calendar.
+    await db.prepare("UPDATE calendar_games SET start = ?1").bind(seconds() + 1200).run();
+    const { subscription, read } = device("m");
+    await b.call("/api/push", subscription);
+    const worker = await mf.getWorker();
+    await worker.scheduled({ cron: EVERY_MINUTE });
+    assert.equal(pc.pushed.length, 0);
+    const { choices, my_leagues } = (await b.call("/api/push")).json;
+    assert.deepEqual(my_leagues, [{ id: "77", name: "Some League" }]);
+    await b.call("/api/push/choices", { ...choices, mine: true });
+    assert.deepEqual((await b.call(mine)).json.picks, { 77: [] }, "still there");
+    await worker.scheduled({ cron: EVERY_MINUTE });
+    await worker.scheduled({ cron: EVERY_MINUTE });
+    assert.equal(pc.pushed.length, 1);
+    const { title, body } = read(pc.pushed[0].body);
+    assert.deepEqual([title, body], ["Some League conference", "3 games, not streamed by Phil"]);
   } finally {
     await mf.dispose();
   }
@@ -1191,8 +1257,8 @@ test("push messages, services and reminders follow the shared rules", async () =
   for (const c of v.endpoints) assert.equal(pushService(c.in) !== null, c.ok, c.in);
   for (const c of v.reminders) {
     const games = c.games.map((g) => ({ ...g, start: unix(g.start) }));
-    const items = soon({ ...c, games }, unix(c.now), c.zone);
-    const got = items.map((i) => [new Date(i.start * 1000).toISOString().replace(".000", ""), i.title, i.detail, i.source]);
+    const items = soon({ ...c, games }, unix(c.now), c.zone, c.choices);
+    const got = items.map((i) => [new Date(i.start * 1000).toISOString().replace(".000", ""), i.title, i.detail]);
     assert.deepEqual(got, c.out, c.about);
   }
   for (const c of v.messages) assert.deepEqual(message(c.items), c.out);
@@ -1242,7 +1308,7 @@ test("notifications: one address per browser, choices per account", async () => 
     await db.prepare("INSERT INTO calendar_leagues (id, name) VALUES ('4391', 'NFL')").run();
     const { key, leagues, choices } = (await b.call("/api/push")).json;
     assert.deepEqual(leagues, [{ id: "4391", name: "NFL" }]);
-    assert.deepEqual(choices, { live: true, reminders: true, muted: [] });
+    assert.deepEqual(choices, { live: true, reminders: true, muted: [], mine: false, mine_muted: [] });
     assert.equal((await b.call("/api/push")).json.key, key, "the key stays");
     assert.equal(Buffer.from(key, "base64url").length, 65);
 
@@ -1263,7 +1329,7 @@ test("notifications: one address per browser, choices per account", async () => 
     await b.call("/api/push/choices", { live: false, reminders: true, muted: ["own", "x", 5] });
     const phone = await loggedIn(mf);
     await phone.call("/api/account/login", { username: "Max", password: "pass1" });
-    assert.deepEqual((await phone.call("/api/push")).json.choices, { live: false, reminders: true, muted: ["own"] });
+    assert.deepEqual((await phone.call("/api/push")).json.choices, { live: false, reminders: true, muted: ["own"], mine: false, mine_muted: [] });
     assert.equal((await phone.call("/api/push/test", {})).status, 400, "not on there");
     await phone.call("/api/push", device("phone").subscription);
     assert.equal(await count(), 2);

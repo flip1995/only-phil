@@ -16,8 +16,8 @@ export function bump(db) {
   );
 }
 
-/** Before the new only-phil ran once, D1 has no calendar tables. */
-export const tablesMissing = (e) => /no such table/i.test(String(e?.message ?? e));
+/** Before the new only-phil ran once, D1 lacks its tables (or columns of a view). */
+export const tablesMissing = (e) => /no such (table|column)/i.test(String(e?.message ?? e));
 
 const PBKDF2_ROUNDS = 100000;
 

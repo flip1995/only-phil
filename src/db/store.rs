@@ -356,6 +356,11 @@ const TABLES: &[(&str, &[&str])] = &[
         ],
     ),
     ("calendar_free_days", &["day"]),
+    ("calendar_teams", &["league_id", "teams", "at"]),
+    (
+        "calendar_choices",
+        &["name_key", "streams", "games", "remind", "muted"],
+    ),
     ("push_choices", &["name_key", "live", "reminders", "muted"]),
     (
         "push_subscriptions",
