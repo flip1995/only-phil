@@ -42,7 +42,8 @@ only-phil then:
 - uploads the Worker `only-phil` with the pages,
 - adds two routes: `stream.example.com/*` (the Worker) and
   `stream.example.com/api/ws*` (straight to your PC, for streams),
-- sets the nightly update of the [calendar](../using/calendar.md)'s games.
+- sets the nightly update of the [calendar](../using/calendar.md)'s games, and
+  the check for [reminders](../using/notifications.md) every minute.
 
 If you used the ["PC is off" page](../options/offline-page.md) before, its route
 is switched to the new Worker. You can delete the old Worker afterwards.
@@ -77,7 +78,8 @@ but only shows the "PC is off" page. You can set up hosting again any time.
 100,000 Worker requests and 100,000 D1 rows written per day, 5 million rows read
 per day, 5 GB stored. A typical evening (5 friends, 4 hours)
 writes about 2,000 rows; the PC checks D1 every 30 seconds (about 3,000 reads a
-day) and keeps what it read in memory. Logins while your PC is off use some
+day) and keeps what it read in memory. Looking for reminders every minute takes
+about 1,500 requests and at most a few ten thousand rows read a day. Logins while your PC is off use some
 extra Worker CPU (password hashing); with many logins at once, a few may fail
 on the free plan. Try again a moment later.
 

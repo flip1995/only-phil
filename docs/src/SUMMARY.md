@@ -26,6 +26,7 @@
 
 - [Going live](using/going-live.md)
 - [Calendar](using/calendar.md)
+- [Notifications](using/notifications.md)
 - [Accounts, points and predictions](using/accounts.md)
 - [Stream browser and proxy](using/browser.md)
 - [Wrapped](using/wrapped.md)

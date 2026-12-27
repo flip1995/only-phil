@@ -43,6 +43,7 @@ is the cause. **Export JSON** saves the numbers to send to Phil.
 An account is optional. Under **Account ▾** at the top, create an account with
 a name and password (or log in to it). Phil then sees who is watching, and
 while you watch (a stream open, not paused) you collect 100 ★ every 5 minutes.
+You also need one for [notifications](#notifications).
 Your account and points are kept by only-phil; only a hash of your password is
 stored.
 
@@ -80,6 +81,25 @@ the most. Logged in to your account, you also see your own year and points.
 While nothing streams, the page shows what Phil plans to stream this week and
 next week, in your time zone. During a stream, **Calendar** at the top opens it
 beside the streams.
+
+## Notifications
+
+Logged in to your account, you see a bell at the top. It turns on notifications
+on this device, also while the page is closed: when **Phil is live**, and **30
+minutes before planned streams**. Untick what you don't want, also single
+leagues; that counts for all your devices. **Send a test** shows whether they
+arrive.
+
+- **Android and PC:** click the bell, then **Turn on**, and allow notifications
+  when the browser asks. On a PC, the browser has to run.
+- **iPhone and iPad:** tap **Share**, then **Add to Home Screen**. Open OnlyPhil
+  from there, log in, and tap the bell.
+- **Brave:** first turn on **Use Google services for push messaging** in its
+  privacy settings.
+
+Do it on each device where you want them. Logging out of your account stops them
+on that device. After Phil changes the password, open the page and log in once,
+so that they keep coming.
 
 ## While Phil's PC is off
 

@@ -12,6 +12,7 @@ import {
 import "./generated/dockview.css";
 import { FriendCalendar } from "./calendar";
 import { helpButton } from "./docs";
+import { Notifications } from "./notifications";
 import { GameUi, placeMenu, type AccountView, type PredictionView } from "./game";
 import { showLogin as loginForm, showPasswordLink } from "./login";
 import { Stats } from "./stats";
@@ -90,6 +91,7 @@ async function main() {
  * the PC is back (then the page reloads into the normal viewer). */
 class OfflineView {
   game = new GameUi(true);
+  private bell = new Notifications();
   private calendar = new FriendCalendar();
   private timer?: number;
 
@@ -111,8 +113,10 @@ class OfflineView {
       el("img", { className: "brand", src: "/wordmark.svg", alt: "OnlyPhil" }),
       this.game.menu,
       ...wrapped,
+      this.bell.menu,
       helpButton(),
     );
+    this.game.onAccount = (name) => this.bell.setAccount(name);
     const message = el(
       "div",
       { className: "offline-message" },
@@ -236,6 +240,8 @@ class Viewer {
   stats?: Stats;
   /** Account, points and predictions. */
   game = new GameUi();
+  /** Turning notifications on and off. */
+  bell = new Notifications();
   /** In the empty dock, or beside the streams when opened from the bar. */
   calendar = new FriendCalendar();
   calendarPanel = el("aside", { className: "calendar-panel", hidden: true });
@@ -293,9 +299,11 @@ class Viewer {
       this.game.menu,
       statsButton,
       ...wrapped,
+      this.bell.menu,
       helpButton(),
       fullscreen,
     );
+    this.game.onAccount = (name) => this.bell.setAccount(name);
     this.root = el(
       "div",
       { className: "viewer" },

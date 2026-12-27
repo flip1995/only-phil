@@ -45,7 +45,8 @@ what works and what is missing.
 | **Hosting** says it can't reach D1 | Check your internet. only-phil keeps the changes and sends them once D1 answers. If it says the token lacks permissions, create a new token with the four permissions from [setup 3](../setup/hosting.md#1-create-an-api-token) and set up hosting again. |
 | `/admin` says "Not logged in with Cloudflare Access" | Access doesn't cover the page, or the team name or AUD tag in D1 is another one. Check steps 2, 4 and 5 of the [admin page](../options/admin.md). |
 | A league says "The last update failed" | It keeps the games it had, and the next night tries again. With "too many requests", wait two minutes, then click the league's **Update**. |
-| The calendar's games don't update at night | In Cloudflare, open the Worker `only-phil` → **Settings** → **Trigger Events**: there should be a Cron Trigger `*/3 3 * * *`. **Update the site Worker** under **Hosting** sets it again and says why if it can't. |
+| A friend gets no notifications | The bell only shows while they are logged in to their account. They click it, then **Send a test**. If it says "Sent" but nothing shows up, the phone or PC itself blocks them: check its notification settings for the browser, battery saving and "do not disturb". After a new viewer or account password they have to log in again. |
+| The calendar's games don't update at night, or no reminders come | In Cloudflare, open the Worker `only-phil` → **Settings** → **Trigger Events**: there should be two Cron Triggers, `*/3 3 * * *` (games) and `* * * * *` (reminders). **Update the site Worker** under **Hosting** sets them again and says why if it can't. |
 
 ## Starting only-phil
 

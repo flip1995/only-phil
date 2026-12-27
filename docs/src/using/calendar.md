@@ -20,3 +20,6 @@ You can add up to 12 leagues. TheSportsDB's free access allows only a few
 requests a minute, so an update may pause for a minute or two, even within a
 league; **Retry now** tries right away. Leagues without match days there (mostly
 those with games every day) show at most 3 games per day.
+
+Friends can get a [reminder](notifications.md) 30 minutes before each entry, for
+your own ones and per league. There are none on stream-free days.

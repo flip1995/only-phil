@@ -524,6 +524,32 @@ a.button.help {
   font-weight: 600;
 }
 
+/* The bell: a round button like the "?"; filled while notifications are on. */
+.toolbar .menu.bell-menu > summary {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+}
+
+.bell-menu.on svg {
+  fill: currentColor;
+  color: #00aff0;
+}
+
+.bell-menu .sub {
+  margin-left: 24px;
+  padding-block: 2px;
+}
+
+.bell-menu ol {
+  margin: 0;
+  padding-left: 20px;
+}
+
 .wrapped-year {
   align-items: baseline;
   gap: 12px;

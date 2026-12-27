@@ -49,6 +49,7 @@ Viewers control their own layout. The streamer controls what is streamed.
 | `src/hosted/` | Hosted mode: sync with D1, Wrapped copy for the Worker, setup and back to local (`mod.rs`), Cloudflare API (`cloudflare.rs`), the Worker script with the pages built in (`worker.rs`) |
 | `cloudflare/hosted/` | The hosted-mode Worker (`src/`, one module per topic, `worker.js` first), its Miniflare tests and the rules shared with Rust (`test-vectors.json`) |
 | `src/calendar.rs`, `src/server/calendar.rs` | The stream calendar: rules, reading and changing it, asking the Worker; its control panel API |
+| `src/push/` | Notifications: subscriptions and sending (`mod.rs`), encryption and signature (`crypto.rs`), when "Phil is live" goes out (`live.rs`), which reminders are due (`reminders.rs`) |
 | `src/media/` | Stream registry, quality settings and layers |
 | `src/server/viewer.rs` | Viewer page, login, signaling WebSocket |
 | `src/server/control.rs` | Control panel API |
@@ -72,6 +73,7 @@ Viewers control their own layout. The streamer controls what is streamed.
 | `web/src/stats.ts` | The viewer's Stats panel (D key): connection and frame numbers from `getStats()`, JSON export |
 | `web/src/game.ts`, `web/src/dashboard-game.ts` | Account menu, prediction cards and toasts; the control panel's Predictions and Users |
 | `web/src/calendar-days.ts`, `calendar.ts`, `calendar-admin.ts` | The calendar: which entry is on which day (no DOM), the week view and the friends' calendar, Phil's section for the control panel and the admin page |
+| `web/src/notifications.ts`, `web/public/sw.js` | The bell menu; the service worker that shows notifications |
 | `web/src/admin.ts`, `web/src/game-lists.ts` | The online admin page; the lists of accounts, gifts and predictions it shares with the control panel |
 
 ## Signaling
@@ -201,8 +203,10 @@ in step with its settings; the password hash it only writes when it is changed
 on the PC, because the admin page can change it too. If D1 can't be reached at
 start, the PC uses its copy from the last run (`hosted-cache.json`).
 
-The Worker also has a cron trigger (`*/3 3 * * *`, set at every upload) for the
-[calendar](#calendar). If that can't be set, the rest works without it.
+The Worker also has two cron triggers, set at every upload: `*/3 3 * * *` for the
+[calendar](#calendar) and `* * * * *` for the reminders
+([notifications](#notifications)). If they can't be set, the rest works without
+them.
 
 Back to local copies every table from D1 into the local file, sets
 `site.active = 0` in D1 and switches over without a restart. `access_team` and
@@ -301,6 +305,51 @@ secret to keep, and it only allows looking up or updating a league.
 An own API key is `site.sportsdb_key`. It's part of the request's URL, so no
 error text contains the URL. It never goes to a browser, into the PC's copy of
 the data or into the local database.
+
+## Notifications
+
+Web Push, for friends with an account: the page subscribes at the browser's push
+service and sends the address and keys to `POST /api/push`, which the PC and the
+Worker both answer. `push_subscriptions` has where to reach each browser,
+`push_choices` what each account wants (live, reminders, muted leagues or
+`own`). Like the calendar, these tables are read and written directly, not kept
+in memory.
+
+A browser is known by its two logins, the viewer's and the account's. The view
+`push_devices` only has browsers whose logins both exist, so a new viewer
+password, logging out or a new account password stops the notifications. The page
+sends its address again on every load and after logging in, which brings them
+back.
+
+Each browser has one address: a new one replaces it. Firefox on Android doesn't
+tell with which key it subscribed, so the page remembers that itself; comparing
+with the browser's answer made it subscribe again on every load.
+
+**Sending.** Messages are encrypted for the browser (RFC 8291) and signed with
+the site's key pair (VAPID, RFC 8292), `site.push_keys`, made on first use. The
+private key never goes to a browser or into the PC's copy of the data; the pair
+moves along between D1 and the local file, as browsers only accept the key they
+subscribed with. The address comes from a browser and only-phil sends requests
+there, so only the known push services are accepted, over HTTPS, and redirects
+aren't followed. A message is tried twice; a browser that is gone (404, 410) is
+deleted. Logs name the push service, never the address.
+
+**"Phil is live"** comes from the PC (`live.rs`): two minutes after the first
+stream, once until nothing was streamed for 30 minutes (`site.push_live` keeps
+that over a restart). Accounts that have a stream open are left out, on all
+their devices. It expires after an hour.
+
+**Reminders** come from the Worker in hosted mode, else from the PC, with the
+same rules (`reminders.rs`, `reminders.js`, cases in `test-vectors.json`).
+Everything that starts within 30 minutes and wasn't reminded of yet is due.
+`push_subscriptions.reminded` holds the last start a browser was reminded of and
+is written before sending, so nobody gets one twice; something added at the last
+minute that starts before it gets none. Stream-free days count in Phil's time
+zone (`site.zone`). The message carries the start in Unix seconds, and the
+service worker writes the time in the friend's own time zone. The Worker sends 5
+per run, because of the free plan's 10 ms of CPU time. It looks games up by an
+index on their start, as reading all of them every minute would use up D1's free
+rows.
 
 ## Control panel safety
 

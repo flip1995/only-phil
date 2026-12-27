@@ -58,6 +58,7 @@ type Settings = {
   };
   wrapped_collect: boolean;
   wrapped_button: boolean;
+  notify_live: boolean;
 };
 type TunnelStatus = {
   state: "off" | "downloading" | "connecting" | "connected" | "error";
@@ -176,6 +177,7 @@ quitButton.addEventListener("click", async () => {
 });
 const profileSection = el("section", { hidden: true });
 const wrappedSection = el("section");
+const notifyLine = el("div");
 const hostingSection = el("section");
 // "Start with Windows" (only shown where it exists).
 const appSection = el("section", { hidden: true });
@@ -232,6 +234,7 @@ function render() {
         useProxyLabel,
         addError,
         audioHint,
+        notifyLine,
       ),
       predictionsSection,
       calendar.element,
@@ -1409,6 +1412,7 @@ profileSection.append(
 );
 render();
 loadWrapped();
+loadNotify();
 loadHosting();
 loadStatus();
 loadStreamProfile();
@@ -1427,6 +1431,31 @@ setInterval(() => {
 setInterval(loadNetwork, 3000);
 
 // ---------- Wrapped ----------
+
+/** "Notify friends when I go live", and how many would get it. */
+async function loadNotify() {
+  const { settings } = await api<{ settings: Settings }>("GET", "/api/settings");
+  const status = el("small", { className: "hint" });
+  const box = el("input", { type: "checkbox", checked: settings.notify_live });
+  const showDevices = async () => {
+    const { devices } = await api<{ devices: number }>("GET", "/api/notifications");
+    status.textContent = `${devices === 1 ? "1 device gets" : `${devices} devices get`} notifications. Sent two minutes after your first stream starts, once per evening.`;
+  };
+  box.addEventListener("change", async () => {
+    box.disabled = true;
+    try {
+      await api("POST", "/api/settings", { notify_live: box.checked });
+      await showDevices();
+    } catch (err) {
+      box.checked = !box.checked;
+      status.textContent = (err as Error).message;
+    } finally {
+      box.disabled = false;
+    }
+  });
+  notifyLine.replaceChildren(el("label", { className: "row" }, box, "Notify friends when I go live"), status);
+  await showDevices().catch((e: Error) => (status.textContent = e.message));
+}
 
 /** The yearly look back: what is collected, the friends' button, the data. */
 async function loadWrapped() {

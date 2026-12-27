@@ -65,6 +65,9 @@ export class GameUi {
   /** Notices that waited were fetched for this account. */
   private noticesFor = "";
 
+  /** Gets the account's name whenever it is known or changed (empty: nobody is logged in). */
+  onAccount?: (name: string) => void;
+
   /** `offline`: Phil's PC is off (the hosted site): no betting, no new predictions. */
   constructor(private offline = false) {
     this.renderMenu();
@@ -72,6 +75,7 @@ export class GameUi {
 
   setAccount(account: AccountView | null) {
     this.account = account;
+    this.onAccount?.(account?.username ?? "");
     this.renderMenu();
     this.renderPredictions();
     if (account && account.username !== this.noticesFor) {
@@ -169,7 +173,7 @@ export class GameUi {
       el(
         "p",
         { className: "hint" },
-        "With an account you collect points while you watch (100 every 5 minutes), bet them on predictions, and get your own Wrapped.",
+        "With an account you collect points while you watch (100 every 5 minutes), bet them on predictions, and get notifications and your own Wrapped.",
       ),
       form,
       switchMode,

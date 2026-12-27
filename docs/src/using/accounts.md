@@ -1,7 +1,7 @@
 # Accounts, points and predictions
 
 Friends can create accounts on the viewer page and collect points while they
-watch.
+watch. They also need one for [notifications](notifications.md).
 
 ## Predictions
 

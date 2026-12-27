@@ -9,6 +9,10 @@
 4. To stop a stream, click **Stop**. To end everything, click
    **Quit only-phil** (or use the tray icon).
 
+Friends who want to know get a [notification](notifications.md) two minutes after
+your first stream starts. For a test, untick **Notify friends when I go live**
+first.
+
 Tip: under **App**, turn on **Start with Windows**. only-phil then starts with
 only the tray icon, and the page is up whenever your PC is on.
 
