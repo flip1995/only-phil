@@ -121,6 +121,9 @@ function asset(path) {
   return new Response(decode64(file[1]), { headers: { "content-type": file[0], "cache-control": cache } });
 }
 
+/** The friends' guide in the only-phil book (docs/). */
+const GUIDE = "https://onlyphil.philkrones.com/docs/friends/watching";
+
 /** Hosting is off (or not set up): only a small "PC is off" page. */
 function offlineOnly(url) {
   if (url.pathname.startsWith("/api/")) return json({ error: MESSAGES.offline }, 503);
@@ -132,8 +135,8 @@ function offlineOnly(url) {
 <meta property="og:type" content="website"><meta property="og:site_name" content="OnlyPhil"><meta property="og:title" content="OnlyPhil">
 <meta property="og:description" content="${description}"><meta property="og:image" content="${site}/preview.png">
 <meta name="twitter:card" content="summary_large_image"><meta http-equiv="refresh" content="30">
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1220;color:#e6edf6;font:16px system-ui,sans-serif;text-align:center}p{color:#9fb0c6}</style>
-</head><body><main><h1>OnlyPhil</h1><p>Phil's PC is off – no stream right now.<br>This page checks again every 30 seconds.</p></main></body></html>`;
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1220;color:#e6edf6;font:16px system-ui,sans-serif;text-align:center}p{color:#9fb0c6}.help{position:fixed;top:12px;right:12px;width:28px;height:28px;border:1px solid #9fb0c6;border-radius:50%;line-height:28px;color:inherit;text-decoration:none}</style>
+</head><body><a class="help" href="${GUIDE}" title="How this page works" aria-label="Help: how this page works">?</a><main><h1>OnlyPhil</h1><p>Phil's PC is off – no stream right now.<br>This page checks again every 30 seconds.</p></main></body></html>`;
   return new Response(html, { status: 503, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 
@@ -532,7 +535,7 @@ async function admin(request, env, ctx) {
     return refuse(503, "The database doesn't answer. Try again in a moment.");
   }
   const access = accessSettings(site);
-  if (!access) return refuse(503, "The admin page isn't set up yet. The README explains how (Cloudflare Access).");
+  if (!access) return refuse(503, "The admin page isn't set up yet. The documentation explains how (Admin page on the web).");
   let who;
   try {
     who = await accessIdentity(request.headers.get("cf-access-jwt-assertion"), access);

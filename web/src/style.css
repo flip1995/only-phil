@@ -511,6 +511,19 @@ a.button:hover {
   border-color: var(--accent);
 }
 
+/* The round "?" that opens the friends' guide. */
+a.button.help {
+  box-sizing: border-box;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  line-height: 26px;
+  text-align: center;
+  font-weight: 600;
+}
+
 .wrapped-year {
   align-items: baseline;
   gap: 12px;

@@ -11,6 +11,7 @@ import {
 } from "dockview-core";
 import "./generated/dockview.css";
 import { FriendCalendar } from "./calendar";
+import { helpButton } from "./docs";
 import { GameUi, placeMenu, type AccountView, type PredictionView } from "./game";
 import { showLogin as loginForm, showPasswordLink } from "./login";
 import { Stats } from "./stats";
@@ -110,6 +111,7 @@ class OfflineView {
       el("img", { className: "brand", src: "/wordmark.svg", alt: "OnlyPhil" }),
       this.game.menu,
       ...wrapped,
+      helpButton(),
     );
     const message = el(
       "div",
@@ -291,6 +293,7 @@ class Viewer {
       this.game.menu,
       statsButton,
       ...wrapped,
+      helpButton(),
       fullscreen,
     );
     this.root = el(
