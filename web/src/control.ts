@@ -1,5 +1,6 @@
 import { CalendarSection } from "./calendar-admin";
 import { dateTimeText } from "./dates";
+import { DOCS } from "./docs";
 import { loadGame, predictionsSection, renderGame, usersSection } from "./dashboard-game";
 import "./style.css";
 
@@ -741,7 +742,7 @@ async function loadAudioSupport() {
   monitorSupported = support.audio.monitor_supported;
   audioHint.textContent =
     support.windows && !support.audio.vb_cable
-      ? "To mute streams for yourself only, install VB-CABLE (README, step 2) and restart only-phil. " +
+      ? "To mute streams for yourself only, install VB-CABLE (step 2 of \"Install on your PC\" in the documentation) and restart only-phil. " +
         "Until then you hear every streamed app normally, and the 🔈 buttons have no effect."
       : "";
   shownStreams = "";
@@ -1169,7 +1170,9 @@ async function loadSettings() {
     el(
       "p",
       { className: "hint" },
-      "Needed for \"Through Cloudflare\" and for relaying IPv4-only friends. See the README for where to find these values. ",
+      "Needed for \"Through Cloudflare\" and for relaying IPv4-only friends. ",
+      el("a", { href: `${DOCS}options/relay`, target: "_blank", rel: "noopener" }, "Where to find these values"),
+      " · ",
       cloudflareLink("Open your Cloudflare account overview"),
     ),
     field(

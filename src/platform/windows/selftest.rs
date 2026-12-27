@@ -152,7 +152,7 @@ fn audio_steps(report: &mut Report) -> anyhow::Result<()> {
     match route::find_vb_cable() {
         None => report.line(
             "[SKIP] VB-CABLE is not installed, so \"mute for me only\" can't be tested \
-             (install it as described in the README, then run this test again).",
+             (install it as described in the documentation, then run this test again).",
         ),
         Some(cable) => {
             let guard = RouteGuard::start(browser.pid, cable)?;

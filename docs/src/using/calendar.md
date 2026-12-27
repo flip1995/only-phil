@@ -1,0 +1,22 @@
+# Calendar
+
+Under **Calendar** in the control panel (and on the
+[admin page](../options/admin.md)) you plan what your friends see:
+
+- **+ Entry** adds your own: title, day, time, an optional note, and if you like
+  every day or every week. Click an entry to change or delete it.
+- **Stream-free days:** click a day, or drag over several (on a phone: tap the
+  first, then the last). The calendar marks these days as stream-free; games
+  and entries still show.
+- **Leagues** (needs [hosting](../setup/hosting.md)):
+  find the league on thesportsdb.com, paste its address, and pick the teams you
+  stream, or **All teams**. With all teams, games at the same time become one
+  entry, the conference; teams you pick as well keep their own entries. The
+  games are looked up every night between 3 and 4 (UTC), with your PC on or off,
+  or with **Update** (one league) and **Update all**. Click a game to hide it or
+  change its title or time; updates keep your changes.
+
+You can add up to 12 leagues. TheSportsDB's free access allows only a few
+requests a minute, so an update may pause for a minute or two, even within a
+league; **Retry now** tries right away. Leagues without match days there (mostly
+those with games every day) show at most 3 games per day.

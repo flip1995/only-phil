@@ -173,9 +173,9 @@ database `only-phil`, run the migrations, copy all tables from the local file
 module: `cloudflare/hosted/worker.js` with every friend-facing file of
 `web/dist` built in as base64, D1 bound as `DB`), and set the routes
 `host/*` → Worker and `host/api/ws*` → no Worker (the stream WebSocket goes
-straight to the PC). Other routes on the same address (e.g. the simple "PC is off"
-Worker, `cloudflare/offline-page.js`, on `host/`) are pointed at the new Worker, as they would win for their
-paths. A new only-phil version uploads its Worker on the next start.
+straight to the PC). A Worker on the start page `host/` (the simple "PC is off" one,
+`cloudflare/offline-page.js`) would win there, so its route is pointed at the
+new Worker. Workers on other paths (this book on `host/docs/*`) stay. A new only-phil version uploads its Worker on the next start.
 
 The Worker first passes every request through to the PC. On 530 (Tunnel
 down) or 502–504 it answers from D1 itself, unless `site.active` isn't `1`

@@ -83,7 +83,7 @@ pub fn evaluate(used: u64, limit: u64) -> UsageState {
 
 /// The datasets whose egress counts toward Cloudflare's Realtime allowance.
 /// The SFU one is undocumented ("Beta"); both were verified against a real
-/// account (see docs/design.md). An API token sees only what its permissions
+/// account (see docs/src/development/design.md). An API token sees only what its permissions
 /// allow, so they are queried directly instead of discovered.
 const DATASETS: [&str; 2] = ["callsUsageAdaptiveGroups", "callsTurnUsageAdaptiveGroups"];
 

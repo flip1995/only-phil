@@ -1,0 +1,15 @@
+[book]
+title = "only-phil"
+description = "Watch, set up and use only-phil"
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+site-url = "/docs/"
+smart-punctuation = false
+git-repository-url = "https://github.com/flip1995/only-phil"
+edit-url-template = "https://github.com/flip1995/only-phil/edit/main/docs/{path}"

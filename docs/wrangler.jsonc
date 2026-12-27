@@ -1,0 +1,18 @@
+// The book on Phil's site, as its own Worker without code: only files.
+// .github/workflows/docs.yml deploys it on every push to main.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "only-phil-docs",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "onlyphil.philkrones.com/docs", "zone_name": "philkrones.com" },
+    { "pattern": "onlyphil.philkrones.com/docs/*", "zone_name": "philkrones.com" }
+  ],
+  "assets": {
+    "directory": "./book",
+    "base_path": "/docs",
+    "not_found_handling": "404-page"
+  }
+}
