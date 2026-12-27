@@ -1472,6 +1472,8 @@ a.button.help {
 }
 .viewer.offline .toolbar {
   position: fixed;
+  /* Its menus above the calendar: half-transparent past days would cover them. */
+  z-index: 50;
   top: 0;
   left: 0;
   right: 0;

@@ -1019,16 +1019,35 @@ class Watermark implements IWatermarkRenderer {
   }
 }
 
-/** Keeps every opened menu inside the window (see `placeMenu`). */
-function keepMenusOnScreen() {
+/** The top bar's menus: one open at a time, inside the window (see
+ * `placeMenu`), and closed by a click or touch elsewhere or Escape. */
+function setUpMenus() {
+  const closeMenus = (keep: (menu: HTMLDetailsElement) => boolean) => {
+    for (const menu of document.querySelectorAll<HTMLDetailsElement>("details.menu[open]")) {
+      if (!keep(menu)) menu.open = false;
+    }
+  };
   document.addEventListener(
     "toggle",
-    (event) => {
-      if (event.target instanceof HTMLDetailsElement) placeMenu(event.target);
+    ({ target }) => {
+      if (!(target instanceof HTMLDetailsElement)) return;
+      placeMenu(target);
+      if (target.open && target.matches(".menu")) closeMenus((menu) => menu === target);
     },
     true,
   );
+  document.addEventListener("pointerdown", (e) => closeMenus((menu) => menu.contains(e.target as Node)), {
+    passive: true,
+    capture: true,
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const menu = document.activeElement?.closest<HTMLDetailsElement>("details.menu[open]");
+    closeMenus(() => false);
+    // The focus must not stay on something that is hidden now.
+    menu?.querySelector("summary")?.focus();
+  });
 }
 
-keepMenusOnScreen();
+setUpMenus();
 main();
