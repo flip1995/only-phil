@@ -1,6 +1,5 @@
-//! Which calendar entries get a reminder, and what it says. The Worker has
-//! the same rules (`cloudflare/hosted/src/reminders.js`); both test suites
-//! check `test-vectors.json`.
+//! Which calendar entries get a reminder, and what it says. The Worker is
+//! built with this file too; both test suites check `test-vectors.json`.
 
 use std::collections::BTreeMap;
 

@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+pub use super::set_site;
 use super::{Db, DbError, Row, Stmt, int, text, uint};
 use crate::game::accounts::{Account, Accounts, Login, fold};
 use crate::game::predictions::Prediction;
@@ -219,16 +220,6 @@ pub fn diff_accounts(old: &Accounts, new: &Accounts) -> Vec<Stmt> {
         }
     }
     out
-}
-
-/// Sets a `site` value.
-pub fn set_site(key: &str, value: impl ToString) -> Stmt {
-    sql!(
-        "INSERT INTO site (key, value) VALUES (?1, ?2) \
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        key,
-        value.to_string()
-    )
 }
 
 pub fn diff_predictions(old: &Predictions, new: &Predictions) -> Vec<Stmt> {

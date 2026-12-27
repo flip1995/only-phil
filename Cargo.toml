@@ -60,6 +60,10 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_
 windows-capture = "2.0.1"
 windows-core = "0.62.2"
 
+# The same version as cloudflare/hosted/Cargo.toml's wasm-bindgen.
+[build-dependencies]
+wasm-bindgen-cli-support = "=0.2.131"
+
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1.34"
 

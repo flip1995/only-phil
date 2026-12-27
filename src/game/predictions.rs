@@ -116,6 +116,87 @@ impl Prediction {
             .find(|p| p.user == user)
             .map_or(0, |p| p.got)
     }
+
+    /// As the page of the friend `me` shows it.
+    pub fn view_for(&self, me: &str) -> PredictionView {
+        let pot = self.pot();
+        let answers = self
+            .answers
+            .iter()
+            .zip(self.pools())
+            .map(|(text, (points, bettors))| AnswerView {
+                text: text.clone(),
+                points,
+                bettors,
+                percent: (points * 100).checked_div(pot).unwrap_or(0) as u32,
+            })
+            .collect();
+        PredictionView {
+            id: self.id,
+            question: self.question.clone(),
+            creator: self.creator.clone(),
+            state: self.state,
+            answers,
+            pot,
+            bettors: self.bets.len() as u32,
+            mine: self.bet_of(me).map(|b| MyBet {
+                answer: b.answer,
+                amount: b.amount,
+            }),
+            manage: self.creator.as_deref() == Some(me),
+        }
+    }
+}
+
+/// A running prediction, as a friend's viewer page shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PredictionView {
+    pub id: u64,
+    pub question: String,
+    /// The friend who bought it; `None`: Phil.
+    pub creator: Option<String>,
+    pub state: State,
+    pub answers: Vec<AnswerView>,
+    pub pot: u64,
+    pub bettors: u32,
+    pub mine: Option<MyBet>,
+    /// This friend bought it: they may lock and resolve it.
+    pub manage: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AnswerView {
+    pub text: String,
+    pub points: u64,
+    pub bettors: u32,
+    /// Share of the pot, 0–100.
+    pub percent: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MyBet {
+    pub answer: usize,
+    pub amount: u64,
+}
+
+/// A prediction in the control panel (everything, plus the pools).
+#[derive(Debug, Clone, Serialize)]
+pub struct AdminPrediction {
+    #[serde(flatten)]
+    pub prediction: Prediction,
+    pub pot: u64,
+    /// Points and bettors per answer.
+    pub pools: Vec<(u64, u32)>,
+}
+
+impl From<Prediction> for AdminPrediction {
+    fn from(prediction: Prediction) -> Self {
+        Self {
+            pot: prediction.pot(),
+            pools: prediction.pools(),
+            prediction,
+        }
+    }
 }
 
 /// What each bettor gets back when `winner` wins (stake included), in bet

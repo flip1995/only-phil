@@ -3,6 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::Stmt;
+use crate::sql;
+
 pub const MIN_NAME: usize = 2;
 pub const MAX_NAME: usize = 24;
 
@@ -75,6 +78,18 @@ pub fn clean_username(raw: &str) -> Result<String, String> {
         return Err("Use letters, digits, spaces, - or _ only.".into());
     }
     Ok(name)
+}
+
+/// Deletes what belongs to a deleted account: a new one with the same name
+/// must not inherit it.
+pub fn forget(name_key: &str) -> Vec<Stmt> {
+    vec![
+        sql!("DELETE FROM logins WHERE name_key = ?1", name_key),
+        sql!("DELETE FROM password_links WHERE name_key = ?1", name_key),
+        sql!("DELETE FROM notices WHERE name_key = ?1", name_key),
+        sql!("DELETE FROM push_choices WHERE name_key = ?1", name_key),
+        sql!("DELETE FROM calendar_choices WHERE name_key = ?1", name_key),
+    ]
 }
 
 #[cfg(test)]

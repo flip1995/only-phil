@@ -36,6 +36,8 @@ jobs:
           npm run build
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - run: cargo build --release --locked
 
       - name: Publish GitHub Release

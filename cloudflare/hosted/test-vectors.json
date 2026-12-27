@@ -1,5 +1,5 @@
 {
-  "_about": "Account rules that exist twice: in Rust (src/game, src/auth) and in the Worker (worker.js). Both test suites check every case here.",
+  "_about": "Rules of the app (src/) that the hosted-mode Worker uses too. Both test suites check every case here.",
   "messages": {
     "wrong_login": "Wrong name or password.",
     "link_invalid": "This link doesn't work (any more). Ask Phil for a new one.",
@@ -140,7 +140,7 @@
     }
   },
   "push": {
-    "_about": "Notifications: src/push and the Worker (push.js, reminders.js).",
+    "_about": "Notifications (src/push).",
     "encryption": {
       "_about": "The example in RFC 8291, section 5.",
       "text": "When I grow up, I want to be a watermelon",

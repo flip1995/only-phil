@@ -5,6 +5,7 @@
 You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org) (LTS).
 
 ```sh
+rustup target add wasm32-unknown-unknown     # for the hosted-mode Worker
 cd web && npm ci && npm run build && cd ..   # build the web pages
 ONLY_PHIL_UDP_PORT=50443 cargo run           # control panel: http://127.0.0.1:8090
                                              # viewer page:   http://127.0.0.1:8080
@@ -20,13 +21,14 @@ port only, so the control panel needs the real one on port 8090).
 The hosted-mode Worker has its own tests in the Workers runtime (Miniflare):
 
 ```sh
+cargo test write_worker -- --ignored   # puts the Worker into cloudflare/hosted/build
 cd cloudflare/hosted && npm ci && npm test
 ```
 
 The calendar's day and time zone rules have some too: `npm test` in `web/`.
 
-Rules that exist in both Rust and the Worker (names, passwords, gifts, the
-calendar, the messages) are checked against the same cases in
+The app's tests and the Worker's check the rules for names, passwords, gifts,
+the calendar and the messages against the same cases in
 `cloudflare/hosted/test-vectors.json`.
 
 CI (GitHub Actions, Windows) checks formatting, runs clippy and the tests
@@ -67,7 +69,7 @@ Needed once, for example for your own copy of the repository:
 1. In `docs/wrangler.jsonc`, set `pattern` and `zone_name` of both routes to your
    address and domain. The domain must be at Cloudflare. The `?` button and the
    links in the control panel use the address in `web/src/docs.ts`; the pages for
-   when the PC is off have it in `cloudflare/hosted/src/pages.js` and
+   when the PC is off have it in `cloudflare/hosted/src/offline.html` and
    `cloudflare/offline-page.js`.
 2. In Cloudflare, create an API token (**My Profile → API Tokens → Create
    Token → Create Custom Token**), limited to your account and domain:

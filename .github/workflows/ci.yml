@@ -27,19 +27,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            cloudflare/hosted -> ../../target/worker
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
 
-      # The hosted-mode Worker, in Miniflare (the Workers runtime): its own
-      # tests, then the modules exactly as only-phil uploads them.
+      - name: Worker formatting
+        working-directory: cloudflare/hosted
+        run: cargo fmt --check
+      - name: Worker clippy
+        working-directory: cloudflare/hosted
+        run: cargo clippy --release --locked --target wasm32-unknown-unknown --target-dir ../../target/worker -- -D warnings
+
+      # The hosted-mode Worker as only-phil uploads it, in Miniflare (the
+      # Workers runtime).
       - name: Worker tests
         working-directory: cloudflare/hosted
-        env:
-          ONLY_PHIL_WORKER_OUT: ${{ runner.temp }}/worker
         run: |
-          cargo test --locked write_script -- --ignored
+          cargo test --locked write_worker -- --ignored
           npm ci
           npm test
 

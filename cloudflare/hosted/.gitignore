@@ -1,0 +1,2 @@
+# For the tests: `cargo test write_worker -- --ignored`
+/build

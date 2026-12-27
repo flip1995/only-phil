@@ -10,11 +10,16 @@
 //! this PC while only-phil runs.
 
 pub mod crypto;
+#[cfg(not(target_arch = "wasm32"))]
 mod live;
+mod post;
 mod reminders;
 
-use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -22,9 +27,12 @@ use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::config::SettingsStore;
-use crate::db::store::set_site;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::db::set_site;
 use crate::db::{Db, DbError, Row, int, text, uint};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::media::Registry;
 use crate::net::date::unix_now;
 use crate::sql;
@@ -36,6 +44,7 @@ use reminders::Wants;
 pub const KEYS_SETTING: &str = "push_keys";
 /// `site` key: when something was last streamed in an evening friends were
 /// told of.
+#[cfg(not(target_arch = "wasm32"))]
 const LIVE_SETTING: &str = "push_live";
 
 const MAX_SUBSCRIPTIONS: usize = 500;
@@ -43,6 +52,7 @@ const MAX_MUTED: usize = 50;
 /// Seconds between test notifications.
 const TEST_EVERY: u64 = 10;
 /// "Phil is live" is dropped if the device can't be reached for this long.
+#[cfg(not(target_arch = "wasm32"))]
 const LIVE_TTL: u64 = 3600;
 const TEST_TTL: u64 = 60;
 
@@ -60,16 +70,6 @@ const DEVICES: &str = "push_devices WHERE last_used > CAST(?1 AS INTEGER)";
 fn oldest_login() -> u64 {
     unix_now().saturating_sub(crate::auth::SESSION_IDLE_TIMEOUT.as_secs())
 }
-
-/// Never follows redirects: the addresses come from browsers.
-static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
-        .user_agent("only-phil")
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .build()
-        .expect("HTTP client")
-});
 
 // ---------- Subscriptions ----------
 
@@ -313,53 +313,59 @@ enum Outcome {
     Failed,
 }
 
-/// Sends `message` to one browser; tries twice.
-async fn send_one(keys: &Keys, to: &Target, message: &Value, ttl: u64) -> Outcome {
-    let service = to.endpoint.split('/').take(3).collect::<Vec<_>>().join("/");
-    let (Some(body), Some(authorization)) = (
-        crypto::encrypt(message.to_string().as_bytes(), &to.p256dh, &to.auth),
-        keys.authorization(&service, unix_now()),
-    ) else {
-        return Outcome::Failed;
-    };
+/// Sends `body` to one browser; tries twice.
+async fn send_one(
+    service: &str,
+    authorization: &str,
+    to: &Target,
+    body: &[u8],
+    ttl: u64,
+) -> Outcome {
     for last in [false, true] {
-        let answer = HTTP
-            .post(&to.endpoint)
-            .header("authorization", &authorization)
-            .header("content-encoding", "aes128gcm")
-            .header("content-type", "application/octet-stream")
-            .header("ttl", ttl)
-            // Phones wake up for it.
-            .header("urgency", "high")
-            .body(body.clone())
-            .send()
-            .await;
         // Never the address: it identifies a friend's browser.
-        let problem = match answer.map(|a| a.status().as_u16()) {
+        let problem = match post::post(&to.endpoint, authorization, ttl, body).await {
             Ok(200..=299) => return Outcome::Sent,
             Ok(404 | 410) => return Outcome::Gone,
             Ok(status) => format!("HTTP {status}"),
-            Err(e) => e.without_url().to_string(),
+            Err(e) => e,
         };
         tracing::warn!("{service} didn't take a notification: {problem}");
         if !last {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            post::pause(Duration::from_secs(2)).await;
         }
     }
     Outcome::Failed
 }
 
-/// Sends `message` to all of them and forgets the ones that are gone.
-/// Returns how many got it.
-async fn send(db: &Db, to: Vec<Target>, message: &Value, ttl: u64) -> Result<usize, DbError> {
-    if to.is_empty() {
+/// Sends the messages and forgets the browsers that are gone. Returns how
+/// many got theirs.
+async fn send(db: &Db, messages: Vec<(Target, Value)>, ttl: u64) -> Result<usize, DbError> {
+    if messages.is_empty() {
         return Ok(0);
     }
     let keys = keys(db).await?;
-    let outcomes: Vec<(Outcome, String)> = futures_util::stream::iter(to)
-        .map(|t| {
-            let keys = &keys;
-            async move { (send_one(keys, &t, message, ttl).await, t.endpoint) }
+    // Signed once per service, not once per browser.
+    let mut signed = BTreeMap::new();
+    for (to, _) in &messages {
+        let service = push_service(&to.endpoint).unwrap_or_default();
+        if !signed.contains_key(service) {
+            let authorization = post::sign(&keys, service).await.unwrap_or_default();
+            signed.insert(service.to_owned(), authorization);
+        }
+    }
+    let outcomes: Vec<(Outcome, String)> = futures_util::stream::iter(messages)
+        .map(|(to, message)| {
+            let signed = &signed;
+            async move {
+                let service = push_service(&to.endpoint).unwrap_or_default();
+                let body =
+                    post::encrypt(message.to_string().as_bytes(), &to.p256dh, &to.auth).await;
+                let outcome = match body {
+                    Some(body) => send_one(service, &signed[service], &to, &body, ttl).await,
+                    None => Outcome::Failed,
+                };
+                (outcome, to.endpoint)
+            }
         })
         .buffer_unordered(8)
         .collect()
@@ -414,7 +420,8 @@ pub async fn test(db: &Db, browser: &Browser) -> Result<(), String> {
         return Err(TOO_SOON.into());
     }
     let message = json!({ "title": "It works", "body": "Notifications from OnlyPhil arrive here.", "tag": "test" });
-    match send(db, to, &message, TEST_TTL).await.map_err(fail)? {
+    let to = to.into_iter().map(|t| (t, message.clone())).collect();
+    match send(db, to, TEST_TTL).await.map_err(fail)? {
         0 => Err(REFUSED.into()),
         _ => Ok(()),
     }
@@ -422,6 +429,7 @@ pub async fn test(db: &Db, browser: &Browser) -> Result<(), String> {
 
 /// Tells everybody who wants to know, except the accounts already watching.
 /// Returns how many got it.
+#[cfg(not(target_arch = "wasm32"))]
 async fn tell_live(
     db: &Db,
     names: &[String],
@@ -432,33 +440,48 @@ async fn tell_live(
     let to = rows
         .iter()
         .filter(|r| !watching.contains(&text(r, "name_key")))
-        .map(Target::from_row)
+        .map(|r| (Target::from_row(r), live::message(names)))
         .collect();
-    send(db, to, &live::message(names), LIVE_TTL).await
+    send(db, to, LIVE_TTL).await
 }
 
-/// Sends the reminders that are due. Each start is claimed per browser
-/// first, so nobody gets one twice.
-async fn remind(db: &Db, zone: &TimeZone) -> Result<(), DbError> {
+/// Sends the reminders that are due, at most `limit` of them, the earliest
+/// starts first. Each start is claimed per browser first, so nobody gets one
+/// twice. `zone`: Phil's; None: this is the Worker, the site knows it.
+pub async fn remind(db: &Db, zone: Option<TimeZone>, limit: usize) -> Result<(), DbError> {
     let now = unix_now();
     let wanting = format!(
         "SELECT endpoint, p256dh, auth, reminded, reminders, muted, mine, mine_muted, games \
-         FROM {DEVICES} AND (reminders = 1 OR mine = 1)"
+         FROM {DEVICES} AND (reminders = 1 OR mine = 1) ORDER BY endpoint"
     );
-    let devices = db.rows(sql!(wanting, oldest_login())).await?;
-    if devices.is_empty() {
+    let mut stmts = vec![
+        sql!("SELECT key, value FROM site WHERE key IN ('active', 'tz', 'zone')"),
+        sql!(wanting, oldest_login()),
+    ];
+    stmts.extend(crate::calendar::starting(now, now + reminders::LEAD));
+    let rows = db.query(stmts).await?;
+    let [site, devices, entries, games, free] = &rows[..] else {
+        return Ok(());
+    };
+    let site = |key: &str| {
+        let row = site.iter().find(|r| text(r, "key") == key);
+        row.map(|r| text(r, "value")).unwrap_or_default()
+    };
+    // Hosting is off: the PC sends them itself.
+    if devices.is_empty() || (zone.is_none() && site("active") != "1") {
         return Ok(());
     }
-    let (entries, games, free) = crate::calendar::starting(db, now, now + reminders::LEAD).await?;
-    fn read<T: serde::de::DeserializeOwned>(rows: Vec<Row>) -> Vec<T> {
-        rows.into_iter()
-            .filter_map(|r| serde_json::from_value(Value::Object(r)).ok())
-            .collect()
+    if entries.is_empty() && games.is_empty() {
+        return Ok(());
     }
-    let (entries, games) = (read(entries), read(games));
+    let zone = zone.unwrap_or_else(|| phils_zone(&site("zone"), &site("tz")));
+    fn read<T: serde::de::DeserializeOwned>(rows: &[Row]) -> Vec<T> {
+        rows.iter().filter_map(|r| T::deserialize(r).ok()).collect()
+    }
+    let (entries, games, free) = (read(entries), read(games), crate::calendar::days(free));
     // Browsers with the same choices get the same messages.
     let mut groups: BTreeMap<Wants, Vec<&Row>> = BTreeMap::new();
-    for r in &devices {
+    for r in devices {
         let wants = Wants {
             reminders: int(r, "reminders") != 0,
             muted: list(r, "muted"),
@@ -468,37 +491,57 @@ async fn remind(db: &Db, zone: &TimeZone) -> Result<(), DbError> {
         };
         groups.entry(wants).or_default().push(r);
     }
+    let mut due: BTreeMap<u64, BTreeMap<String, Value>> = BTreeMap::new();
     for (wants, devices) in groups {
-        let items = reminders::soon(&entries, &games, &free, now, zone, &wants);
+        let items = reminders::soon(&entries, &games, &free, now, &zone, &wants);
         for items in items.chunk_by(|a, b| a.start == b.start) {
             let start = items[0].start;
-            let due: Vec<&&Row> = devices
-                .iter()
-                .filter(|r| uint(r, "reminded") < start)
-                .collect();
-            if due.is_empty() {
-                continue;
+            let message = reminders::message(items);
+            for r in devices.iter().filter(|r| uint(r, "reminded") < start) {
+                due.entry(start)
+                    .or_default()
+                    .insert(text(r, "endpoint"), message.clone());
             }
-            let endpoints: Vec<String> = due.iter().map(|r| text(r, "endpoint")).collect();
-            let claimed = db
-                .rows(sql!(
-                    "UPDATE push_subscriptions SET reminded = CAST(?1 AS INTEGER) \
-                     WHERE endpoint IN (SELECT value FROM json_each(?2)) AND reminded < CAST(?1 AS INTEGER) \
-                     RETURNING endpoint, p256dh, auth",
-                    start,
-                    json!(endpoints)
-                ))
-                .await?;
-            let to = claimed.iter().map(Target::from_row).collect();
-            let ttl = start.saturating_sub(unix_now()).max(60);
-            let sent = send(db, to, &reminders::message(items), ttl).await?;
-            tracing::info!(sent, "reminders sent");
         }
+    }
+    let mut left = limit;
+    for (start, mut messages) in due {
+        let endpoints: Vec<&String> = messages.keys().take(left).collect();
+        if endpoints.is_empty() {
+            break;
+        }
+        let claimed = db
+            .rows(sql!(
+                "UPDATE push_subscriptions SET reminded = CAST(?1 AS INTEGER) \
+                 WHERE endpoint IN (SELECT value FROM json_each(?2)) AND reminded < CAST(?1 AS INTEGER) \
+                 RETURNING endpoint, p256dh, auth",
+                start,
+                json!(endpoints)
+            ))
+            .await?;
+        left -= claimed.len();
+        let to = claimed
+            .iter()
+            .filter_map(|r| Some((Target::from_row(r), messages.remove(&text(r, "endpoint"))?)))
+            .collect();
+        let ttl = start.saturating_sub(unix_now()).max(60);
+        let sent = send(db, to, ttl).await?;
+        tracing::info!(sent, "reminders sent");
     }
     Ok(())
 }
 
+/// Phil's time zone from the `site` values; an older only-phil saved just the
+/// minutes from UTC.
+fn phils_zone(name: &str, minutes: &str) -> TimeZone {
+    TimeZone::get(name).unwrap_or_else(|_| {
+        let hours = (minutes.parse::<f64>().unwrap_or(0.0) / 60.0).round() as i8;
+        jiff::tz::Offset::from_hours(hours).map_or(TimeZone::UTC, TimeZone::fixed)
+    })
+}
+
 /// Phil's time zone by name, for the Worker's reminders (stream-free days).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn zone_name() -> String {
     let zone = TimeZone::system();
     zone.iana_name().unwrap_or_default().to_owned()
@@ -506,6 +549,7 @@ pub fn zone_name() -> String {
 
 // ---------- In the background ----------
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn start(settings: Arc<SettingsStore>, registry: Arc<Registry>) {
     tokio::spawn(watch_live(settings, registry));
     tokio::spawn(async {
@@ -515,13 +559,14 @@ pub fn start(settings: Arc<SettingsStore>, registry: Arc<Registry>) {
             let Some(db) = crate::db::current().filter(|db| !db.is_hosted()) else {
                 continue;
             };
-            if let Err(e) = remind(&db, &TimeZone::system()).await {
+            if let Err(e) = remind(&db, Some(TimeZone::system()), usize::MAX).await {
                 tracing::warn!("reminders: {e}");
             }
         }
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn watch_live(settings: Arc<SettingsStore>, registry: Arc<Registry>) {
     let mut saved = told_before().await;
     let mut evening = live::Evening::new(saved);
@@ -544,6 +589,7 @@ async fn watch_live(settings: Arc<SettingsStore>, registry: Arc<Registry>) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn told_before() -> Option<u64> {
     let db = crate::db::current()?;
     let rows = db
@@ -555,6 +601,7 @@ async fn told_before() -> Option<u64> {
     rows.ok()?.first().map(|r| uint(r, "at"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn live_now(registry: &Registry) {
     // The database may be out of reach for a moment.
     for _ in 0..5 {
@@ -805,8 +852,8 @@ mod tests {
         ])
         .await
         .unwrap();
-        remind(&db, &TimeZone::UTC).await.unwrap();
-        remind(&db, &TimeZone::UTC).await.unwrap();
+        remind(&db, Some(TimeZone::UTC), usize::MAX).await.unwrap();
+        remind(&db, Some(TimeZone::UTC), usize::MAX).await.unwrap();
         assert_eq!(names(&got), ["all"]);
         // Phil moves the hidden one back in and the late one to an earlier time.
         db.rows(sql!(
@@ -815,8 +862,8 @@ mod tests {
         ))
         .await
         .unwrap();
-        remind(&db, &TimeZone::UTC).await.unwrap();
-        remind(&db, &TimeZone::UTC).await.unwrap();
+        remind(&db, Some(TimeZone::UTC), usize::MAX).await.unwrap();
+        remind(&db, Some(TimeZone::UTC), usize::MAX).await.unwrap();
         assert_eq!(names(&got), ["all", "no-nfl"]);
         // A game Phil doesn't stream, in Anna's own calendar.
         db.query(vec![
@@ -831,7 +878,7 @@ mod tests {
         ])
         .await
         .unwrap();
-        remind(&db, &TimeZone::UTC).await.unwrap();
+        remind(&db, Some(TimeZone::UTC), usize::MAX).await.unwrap();
         assert!(
             names(&got).is_empty(),
             "only once she wants reminders for it"
@@ -845,8 +892,8 @@ mod tests {
             info(&db, &browser("anna")).await.unwrap()["my_leagues"][0]["name"],
             "NBA"
         );
-        remind(&db, &TimeZone::UTC).await.unwrap();
-        remind(&db, &TimeZone::UTC).await.unwrap();
+        remind(&db, Some(TimeZone::UTC), usize::MAX).await.unwrap();
+        remind(&db, Some(TimeZone::UTC), usize::MAX).await.unwrap();
         assert_eq!(names(&got), ["no-nfl"]);
     }
 }

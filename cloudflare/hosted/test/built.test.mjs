@@ -1,17 +1,17 @@
 // The script as only-phil uploads it (pages built in): it must load in the
-// Workers runtime and serve the real pages. Run with ONLY_PHIL_WORKER_OUT
-// pointing at a folder written by `cargo test write_script -- --ignored`.
+// Workers runtime and serve the real pages.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { Miniflare } from "miniflare";
 import { workerModules } from "./modules.mjs";
 
-const path = process.env.ONLY_PHIL_WORKER_OUT;
-
-test("the uploaded script serves the real pages", { skip: !path && "ONLY_PHIL_WORKER_OUT not set" }, async () => {
+test("the uploaded script serves the real pages", async () => {
+  const modules = workerModules();
+  let log = "";
   const mf = new Miniflare({
-    modules: workerModules({}, path),
+    // Says whether the dry run at the start got through.
+    modules: modules.map((m) => (m.path === "warmup.js" ? { ...m, contents: `${m.contents}\nconst from = warmUp;\nexport { logged as warmUp };\nasync function logged(...all) {\n  await from(...all);\n  console.log("warmed up");\n}\n`.replace("export async function warmUp", "async function warmUp") } : m)),
+    handleRuntimeStdio: (out, err) => [out, err].forEach((s) => s.on("data", (d) => (log += d))),
     compatibilityDate: "2025-09-01",
     d1Databases: ["DB"],
     outboundService: () => new Response("down", { status: 530 }),
@@ -23,6 +23,8 @@ test("the uploaded script serves the real pages", { skip: !path && "ONLY_PHIL_WO
     const index = await mf.dispatchFetch("https://stream.example.com/");
     const html = await index.text();
     assert.equal(index.status, 200);
+    assert.match(log, /warmed up/);
+    assert.doesNotMatch(log, /warm-up:/);
     assert.match(html, /https:\/\/stream\.example\.com\/preview\.png/);
     const script = html.match(/src="(\/assets\/viewer-[^"]+\.js)"/)[1];
     const js = await mf.dispatchFetch(`https://stream.example.com${script}`);
@@ -35,7 +37,7 @@ test("the uploaded script serves the real pages", { skip: !path && "ONLY_PHIL_WO
     // The admin page is in the script, but not without its login.
     assert.equal((await mf.dispatchFetch("https://stream.example.com/admin.html")).status, 404);
     assert.equal((await mf.dispatchFetch("https://stream.example.com/admin")).status, 503, "not set up");
-    assert.match(readFileSync(`${path}/build.js`, "utf8"), /"\/admin\.html":\[/);
+    assert.match(modules.find((m) => m.path === "build.js").contents, /"\/admin\.html":\[/);
   } finally {
     await mf.dispose();
   }

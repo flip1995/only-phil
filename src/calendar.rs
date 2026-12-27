@@ -26,14 +26,14 @@ const MAX_ENTRIES: usize = 200;
 const MAX_FREE_DAYS: usize = 1000;
 /// Days changed in one go (a drag over a year).
 const MAX_DAYS_AT_ONCE: usize = 400;
-const MAX_TITLE: usize = 80;
+pub const MAX_TITLE: usize = 80;
 const MAX_NOTE: usize = 200;
-const MAX_TEAM: usize = 60;
+pub const MAX_TEAM: usize = 60;
 /// Old entries and free days go after this long.
-const KEPT_DAYS: u64 = 30;
+pub const KEPT_DAYS: u64 = 30;
 /// Hosted mode: how long the friends' copy is used before asking D1 again.
 const COPY_FRESH: Duration = Duration::from_secs(60);
-const DAY: u64 = 24 * 3600;
+pub const DAY: u64 = 24 * 3600;
 
 const BAD_TITLE: &str = "Enter a title.";
 const BAD_START: &str = "Enter a date and a time.";
@@ -42,20 +42,20 @@ const BAD_REPEAT: &str = "Repeat daily, weekly or not at all.";
 const BAD_UNTIL: &str = "The repeat ends before it starts.";
 const BAD_DAYS: &str = "Pick valid days.";
 const BAD_TEAMS: &str = "Pick up to 40 teams.";
-const BAD_LEAGUE: &str = "Paste a league's address from thesportsdb.com, or its number.";
+pub const BAD_LEAGUE: &str = "Paste a league's address from thesportsdb.com, or its number.";
 const BAD_TIME: &str = "Enter a valid time.";
 const NO_GAME: &str = "No such game.";
 const NO_ENTRY: &str = "No such entry.";
-const NO_LEAGUE: &str = "No such league.";
+pub const NO_LEAGUE: &str = "No such league.";
 const BAD_PICKS: &str = "Pick from up to 12 leagues.";
 const ENTRIES_FULL: &str = "The calendar is full. Delete old entries first.";
 const LEAGUES_FULL: &str = "That's the most leagues that fit into one night's update (12).";
 pub const NEEDS_HOSTING: &str = "Leagues need hosting: only the site's Worker looks up games.";
 
-// ---------- Rules (the same as in the Worker) ----------
+// ---------- Rules ----------
 
 /// Control characters removed, single spaces, at most `max` characters.
-fn clean(raw: &str, max: usize) -> String {
+pub fn clean(raw: &str, max: usize) -> String {
     let spaced: String = raw
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
@@ -71,7 +71,7 @@ fn clean(raw: &str, max: usize) -> String {
 }
 
 /// `YYYY-MM-DD`, a day that exists, from 2000 to 2099.
-fn is_day(s: &str) -> bool {
+pub fn is_day(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
         return false;
@@ -97,7 +97,7 @@ fn is_day(s: &str) -> bool {
 }
 
 /// `HH:MM`, 24 hours.
-fn is_time(s: &str) -> bool {
+pub fn is_time(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 5
         && b[2] == b':'
@@ -114,13 +114,13 @@ fn is_zone(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_+-/".contains(c))
 }
 
-fn is_id(s: &str) -> bool {
+pub fn is_id(s: &str) -> bool {
     (1..=10).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The league's number, from the number itself or a link to the league (or
 /// one of its seasons) on thesportsdb.com.
-fn league_id(raw: &str) -> Result<String, String> {
+pub fn league_id(raw: &str) -> Result<String, String> {
     let s = raw.trim();
     if is_id(s) {
         return Ok(s.to_owned());
@@ -146,7 +146,7 @@ fn league_id(raw: &str) -> Result<String, String> {
 
 /// Team names, cleaned, without doubles. "" (part of every name) is "All
 /// teams"; so is an empty list.
-fn clean_teams(raw: &[String]) -> Result<Vec<String>, String> {
+pub fn clean_teams(raw: &[String]) -> Result<Vec<String>, String> {
     let mut teams: Vec<String> = Vec::new();
     for team in raw {
         let team = clean(team, MAX_TEAM);
@@ -244,7 +244,7 @@ fn window(now: u64) -> (u64, u64) {
     (now.saturating_sub(9 * DAY), now + 16 * DAY)
 }
 
-fn day_before(now: u64, days: u64) -> String {
+pub fn day_before(now: u64, days: u64) -> String {
     let d = Date::from_days((now / DAY) as i64 - days as i64);
     format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
 }
@@ -266,7 +266,7 @@ const KNOWN_TEAMS: &str = "(SELECT json_group_array(team) FROM ( \
      )) AS known_teams";
 const FREE_DAYS: &str = "SELECT day FROM calendar_free_days WHERE day >= ?1 ORDER BY day";
 
-fn days(rows: &[Row]) -> Vec<String> {
+pub fn days(rows: &[Row]) -> Vec<String> {
     rows.iter().map(|r| text(r, "day")).collect()
 }
 
@@ -300,7 +300,8 @@ pub async fn for_friends(db: &Db) -> Result<Value, DbError> {
         Ok(rows) => {
             let calendar =
                 json!({ "entries": rows[0], "games": rows[1], "free_days": days(&rows[2]) });
-            if db.is_hosted() {
+            // The Worker keeps its copy in Cloudflare's cache.
+            if db.is_hosted() && cfg!(not(target_arch = "wasm32")) {
                 *db.calendar_copy().lock().unwrap() = Some((Instant::now(), calendar.clone()));
             }
             Ok(calendar)
@@ -391,32 +392,23 @@ pub async fn set_mine(db: &Db, name_key: &str, mine: &Mine) -> Result<(), String
 
 /// For the reminders ([`crate::push`]): Phil's own entries, the games that
 /// start after `from` and until `to` (Unix seconds), streamed or not, and the
-/// stream-free days.
-pub async fn starting(
-    db: &Db,
-    from: u64,
-    to: u64,
-) -> Result<(Vec<Row>, Vec<Row>, Vec<String>), DbError> {
-    let mut rows = db
-        .query(vec![
-            sql!(ENTRIES),
-            sql!(
-                "SELECT league_id, league, title, home, away, start, streamed, conference FROM calendar_all \
+/// stream-free days ([`days`]).
+pub fn starting(from: u64, to: u64) -> Vec<Stmt> {
+    vec![
+        sql!(ENTRIES),
+        sql!(
+            "SELECT league_id, league, title, home, away, start, streamed, conference FROM calendar_all \
                      WHERE id IN (SELECT id FROM calendar_games \
                          WHERE start > CAST(?1 AS INTEGER) AND start <= CAST(?2 AS INTEGER) \
                        UNION SELECT game_id FROM calendar_edits \
                          WHERE start > CAST(?1 AS INTEGER) AND start <= CAST(?2 AS INTEGER)) \
                        AND start > CAST(?1 AS INTEGER) AND start <= CAST(?2 AS INTEGER) \
                        AND status = '' AND day = ''",
-                from,
-                to
-            ),
-            sql!(FREE_DAYS, day_before(from, 2)),
-        ])
-        .await?
-        .into_iter();
-    let mut next = || rows.next().unwrap_or_default();
-    Ok((next(), next(), days(&next())))
+            from,
+            to
+        ),
+        sql!(FREE_DAYS, day_before(from, 2)),
+    ]
 }
 
 /// The database changed: read it again next time.
@@ -462,7 +454,8 @@ pub async fn for_phil(db: &Db) -> Result<Value, DbError> {
 
 /// Runs `stmts` now (no queue: the page shows what the database has); the
 /// first one must return a row, else `missing` is the answer.
-async fn write(db: &Db, stmts: Vec<Stmt>, missing: Option<&str>) -> Result<(), String> {
+async fn write(db: &Db, mut stmts: Vec<Stmt>, missing: Option<&str>) -> Result<(), String> {
+    stmts.extend(db.change_note());
     let rows = db.query(stmts).await.map_err(|e| e.to_string())?;
     changed(db);
     match missing {
@@ -475,7 +468,7 @@ pub async fn add_entry(db: &Db, entry: Entry) -> Result<(), String> {
     let e = entry.cleaned()?;
     let old = day_before(unix_now(), KEPT_DAYS);
     let id = &crate::auth::random_token()[..16];
-    let stmts = vec![
+    let mut stmts = vec![
         sql!(
             "DELETE FROM calendar_entries WHERE (repeat = '' AND day < ?1) OR (until <> '' AND until < ?1)",
             old
@@ -495,6 +488,7 @@ pub async fn add_entry(db: &Db, entry: Entry) -> Result<(), String> {
             MAX_ENTRIES
         ),
     ];
+    stmts.extend(db.change_note());
     let rows = db.query(stmts).await.map_err(|e| e.to_string())?;
     changed(db);
     if rows[1].is_empty() {
@@ -623,30 +617,65 @@ pub async fn set_key(db: &Db, key: &str) -> Result<(), String> {
     if !ok {
         return Err("That doesn't look like an API key.".into());
     }
-    write(db, vec![crate::db::store::set_site(KEY_SETTING, key)], None).await
+    write(db, vec![crate::db::set_site(KEY_SETTING, key)], None).await
+}
+
+/// Adds a league, or changes it.
+pub async fn save_league(
+    db: &Db,
+    id: &str,
+    name: &str,
+    sport: &str,
+    teams: &[String],
+) -> Result<(), String> {
+    write(
+        db,
+        vec![sql!(
+            "INSERT INTO calendar_leagues (id, name, sport, teams, added) \
+             SELECT ?1, ?2, ?3, ?4, CAST(?5 AS INTEGER) \
+             WHERE (SELECT COUNT(*) FROM calendar_leagues WHERE id <> ?1) < CAST(?6 AS INTEGER) \
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, sport = excluded.sport, \
+             teams = excluded.teams RETURNING id",
+            id,
+            name,
+            sport,
+            json!(teams),
+            unix_now(),
+            MAX_LEAGUES
+        )],
+        Some(LEAGUES_FULL),
+    )
+    .await
 }
 
 // ---------- Through the Worker ----------
 
-/// What a request to the Worker came back with: its status and JSON.
-pub type Answer = (u16, Value);
+#[cfg(not(target_arch = "wasm32"))]
+pub use through_worker::*;
 
-fn problem(status: u16, message: impl Into<String>) -> Answer {
-    (status, json!({ "error": message.into() }))
-}
+#[cfg(not(target_arch = "wasm32"))]
+mod through_worker {
+    use super::*;
 
-/// How long a ticket counts (the clocks may differ a little).
-const TICKET_SECS: u64 = 300;
+    /// What a request to the Worker came back with: its status and JSON.
+    pub type Answer = (u16, Value);
 
-/// Asks the site's Worker to do `body` at TheSportsDB. The Worker knows it's
-/// the PC by a one-time ticket: its hash is put into D1, which only the PC
-/// and the Worker can write to.
-async fn ask_worker(db: &Db, site: &str, body: Value) -> Answer {
-    if !db.is_hosted() {
-        return problem(400, NEEDS_HOSTING);
+    fn problem(status: u16, message: impl Into<String>) -> Answer {
+        (status, json!({ "error": message.into() }))
     }
-    let ticket = crate::auth::random_token();
-    let stored = db
+
+    /// How long a ticket counts (the clocks may differ a little).
+    const TICKET_SECS: u64 = 300;
+
+    /// Asks the site's Worker to do `body` at TheSportsDB. The Worker knows it's
+    /// the PC by a one-time ticket: its hash is put into D1, which only the PC
+    /// and the Worker can write to.
+    async fn ask_worker(db: &Db, site: &str, body: Value) -> Answer {
+        if !db.is_hosted() {
+            return problem(400, NEEDS_HOSTING);
+        }
+        let ticket = crate::auth::random_token();
+        let stored = db
         .query(vec![
             sql!(
                 "DELETE FROM calendar_tickets WHERE expires < CAST(?1 AS INTEGER)",
@@ -659,97 +688,81 @@ async fn ask_worker(db: &Db, site: &str, body: Value) -> Answer {
             ),
         ])
         .await;
-    if let Err(e) = stored {
-        return problem(503, e.to_string());
-    }
-    let response = crate::net::http_client()
-        .post(format!("{site}/api/calendar/run"))
-        .header("x-only-phil-ticket", ticket)
-        .timeout(Duration::from_secs(180))
-        .json(&body)
-        .send()
-        .await;
-    changed(db);
-    let response = match response {
-        Ok(r) => r,
-        Err(e) => {
-            return problem(502, format!("Can't reach the site: {}", e.without_url()));
+        if let Err(e) = stored {
+            return problem(503, e.to_string());
         }
-    };
-    let status = response.status().as_u16();
-    match response.json::<Value>().await {
-        Ok(answer) if answer.is_object() => (status, answer),
-        // An older Worker passes this on to the PC, which doesn't know it.
-        _ if matches!(status, 404 | 405) => problem(
-            502,
-            "The site's Worker is from an older only-phil. Click \"Update the site Worker\" under Hosting.",
-        ),
-        _ => problem(
-            502,
-            format!("The site's Worker didn't answer properly (HTTP {status}). Try again."),
-        ),
+        let response = crate::net::http_client()
+            .post(format!("{site}/api/calendar/run"))
+            .header("x-only-phil-ticket", ticket)
+            .timeout(Duration::from_secs(180))
+            .json(&body)
+            .send()
+            .await;
+        changed(db);
+        let response = match response {
+            Ok(r) => r,
+            Err(e) => {
+                return problem(502, format!("Can't reach the site: {}", e.without_url()));
+            }
+        };
+        let status = response.status().as_u16();
+        match response.json::<Value>().await {
+            Ok(answer) if answer.is_object() => (status, answer),
+            // An older Worker passes this on to the PC, which doesn't know it.
+            _ if matches!(status, 404 | 405) => problem(
+                502,
+                "The site's Worker is from an older only-phil. Click \"Update the site Worker\" under Hosting.",
+            ),
+            _ => problem(
+                502,
+                format!("The site's Worker didn't answer properly (HTTP {status}). Try again."),
+            ),
+        }
     }
-}
 
-/// A league's name and next game.
-pub async fn look_up(db: &Db, site: &str, link: &str) -> Answer {
-    match league_id(link) {
-        Ok(id) => ask_worker(db, site, json!({ "do": "lookup", "league": id })).await,
-        Err(e) => problem(400, e),
+    /// A league's name and next game.
+    pub async fn look_up(db: &Db, site: &str, link: &str) -> Answer {
+        match league_id(link) {
+            Ok(id) => ask_worker(db, site, json!({ "do": "lookup", "league": id })).await,
+            Err(e) => problem(400, e),
+        }
     }
-}
 
-/// Gets a league's games again.
-pub async fn sync(db: &Db, site: &str, id: &str) -> Answer {
-    if !is_id(id) {
-        return problem(400, NO_LEAGUE);
+    /// Gets a league's games again.
+    pub async fn sync(db: &Db, site: &str, id: &str) -> Answer {
+        if !is_id(id) {
+            return problem(400, NO_LEAGUE);
+        }
+        ask_worker(db, site, json!({ "do": "sync", "league": id })).await
     }
-    ask_worker(db, site, json!({ "do": "sync", "league": id })).await
-}
 
-/// Names all teams of a league; the Worker saves them.
-pub async fn league_teams(db: &Db, site: &str, id: &str) -> Answer {
-    if !is_id(id) {
-        return problem(400, NO_LEAGUE);
+    /// Names all teams of a league; the Worker saves them.
+    pub async fn league_teams(db: &Db, site: &str, id: &str) -> Answer {
+        if !is_id(id) {
+            return problem(400, NO_LEAGUE);
+        }
+        ask_worker(db, site, json!({ "do": "teams", "league": id })).await
     }
-    ask_worker(db, site, json!({ "do": "teams", "league": id })).await
-}
 
-pub async fn add_league(db: &Db, site: &str, link: &str, teams: &[String]) -> Answer {
-    let teams = match clean_teams(teams) {
-        Ok(teams) => teams,
-        Err(e) => return problem(400, e),
-    };
-    let id = match league_id(link) {
-        Ok(id) => id,
-        Err(e) => return problem(400, e),
-    };
-    let (status, found) = ask_worker(db, site, json!({ "do": "name", "league": id })).await;
-    if status != 200 {
-        return (status, found);
-    }
-    let field = |name: &str| clean(found[name].as_str().unwrap_or_default(), MAX_TITLE);
-    let added = write(
-        db,
-        vec![sql!(
-            "INSERT INTO calendar_leagues (id, name, sport, teams, added) \
-             SELECT ?1, ?2, ?3, ?4, CAST(?5 AS INTEGER) \
-             WHERE (SELECT COUNT(*) FROM calendar_leagues WHERE id <> ?1) < CAST(?6 AS INTEGER) \
-             ON CONFLICT (id) DO UPDATE SET name = excluded.name, sport = excluded.sport, \
-             teams = excluded.teams RETURNING id",
-            field("id"),
-            field("name"),
-            field("sport"),
-            json!(teams),
-            unix_now(),
-            MAX_LEAGUES
-        )],
-        Some(LEAGUES_FULL),
-    )
-    .await;
-    match added {
-        Ok(()) => (200, json!({ "id": field("id") })),
-        Err(e) => problem(400, e),
+    pub async fn add_league(db: &Db, site: &str, link: &str, teams: &[String]) -> Answer {
+        let teams = match clean_teams(teams) {
+            Ok(teams) => teams,
+            Err(e) => return problem(400, e),
+        };
+        let id = match league_id(link) {
+            Ok(id) => id,
+            Err(e) => return problem(400, e),
+        };
+        let (status, found) = ask_worker(db, site, json!({ "do": "name", "league": id })).await;
+        if status != 200 {
+            return (status, found);
+        }
+        let field = |name: &str| clean(found[name].as_str().unwrap_or_default(), MAX_TITLE);
+        let added = save_league(db, &field("id"), &field("name"), &field("sport"), &teams).await;
+        match added {
+            Ok(()) => (200, json!({ "id": field("id") })),
+            Err(e) => problem(400, e),
+        }
     }
 }
 

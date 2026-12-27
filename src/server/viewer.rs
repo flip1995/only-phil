@@ -217,7 +217,7 @@ fn require_account(state: &AppState, headers: &HeaderMap) -> Result<String, Resp
         return Err(StatusCode::UNAUTHORIZED.into_response());
     }
     account_of(state, headers)
-        .ok_or_else(|| fail(StatusCode::UNAUTHORIZED, "Log in to your account first."))
+        .ok_or_else(|| fail(StatusCode::UNAUTHORIZED, crate::game::LOG_IN_FIRST))
 }
 
 fn fail(status: StatusCode, message: &str) -> Response {
@@ -421,13 +421,7 @@ async fn login(
 ) -> Response {
     let client = client_ip(peer.map(|Extension(ConnectInfo(addr))| addr), &headers);
     if let Err(wait) = state.sessions.limiter.check(client, Instant::now()) {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({
-                "error": format!("Too many attempts. Try again in {} s.", wait.as_secs().max(1))
-            })),
-        )
-            .into_response();
+        return too_many(wait);
     }
     let Some(hash) = state
         .settings
@@ -435,11 +429,10 @@ async fn login(
         .password_hash
         .filter(|h| auth::is_password_hash(h))
     else {
-        return (
+        return fail(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "Phil hasn't set a password yet." })),
-        )
-            .into_response();
+            crate::game::NO_PASSWORD_YET,
+        );
     };
     let ok = tokio::task::spawn_blocking(move || auth::verify_password(&login.password, &hash))
         .await
@@ -449,11 +442,7 @@ async fn login(
         tracing::info!(%client, "wrong viewer password");
         // Slow down password guessing.
         tokio::time::sleep(Duration::from_millis(500)).await;
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Wrong password." })),
-        )
-            .into_response();
+        return fail(StatusCode::UNAUTHORIZED, crate::game::WRONG_PASSWORD);
     }
     state.sessions.limiter.succeeded(client);
     let token = state.sessions.create();
@@ -775,10 +764,7 @@ async fn create_account(
 fn too_many(wait: Duration) -> Response {
     fail(
         StatusCode::TOO_MANY_REQUESTS,
-        &format!(
-            "Too many attempts. Try again in {} s.",
-            wait.as_secs().max(1)
-        ),
+        &crate::game::too_many_attempts(wait.as_secs()),
     )
 }
 
@@ -859,10 +845,7 @@ async fn gift(
         Err(response) => return response,
     };
     let Ok(Json(req)) = req else {
-        return fail(
-            StatusCode::BAD_REQUEST,
-            "Enter a whole number of points, 1 or more.",
-        );
+        return fail(StatusCode::BAD_REQUEST, crate::game::GIFT_NOT_WHOLE);
     };
     match state.game.gift(&user, &req.to, req.amount, &req.message) {
         Ok(points) => Json(json!({ "points": points })).into_response(),

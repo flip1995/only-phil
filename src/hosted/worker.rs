@@ -1,37 +1,30 @@
-//! The Worker's modules: `cloudflare/hosted/src/`, with the web pages built
-//! into `build.js`, so one upload has everything and always matches this
-//! only-phil version.
+//! The Worker's modules: `cloudflare/hosted` as `build.rs` compiled it, with
+//! the web pages built into `build.js`, so one upload has everything and
+//! always matches this only-phil version.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-
-macro_rules! modules {
-    ($($name:literal),* $(,)?) => {
-        &[$(($name, include_str!(concat!("../../cloudflare/hosted/src/", $name)))),*]
-    };
-}
 
 /// The entry module.
 pub const MAIN: &str = "worker.js";
 /// The generated module.
 const BUILD: &str = "build.js";
-const MODULES: &[(&str, &str)] = modules![
-    "worker.js",
-    "admin.js",
-    "calendar.js",
-    "calendar-rules.js",
-    "helpers.js",
-    "logins.js",
-    "pages.js",
-    "points.js",
-    "push.js",
-    "reminders.js",
-    "rules.js",
-    "sportsdb.js",
+
+macro_rules! file {
+    ($($path:tt)*) => {
+        include_bytes!(concat!($($path)*)).as_slice()
+    };
+}
+const MODULES: &[(&str, &[u8])] = &[
+    (MAIN, file!("../../cloudflare/hosted/js/worker.js")),
+    ("host.js", file!("../../cloudflare/hosted/js/host.js")),
+    ("warmup.js", file!("../../cloudflare/hosted/js/warmup.js")),
+    ("rust.js", file!(env!("OUT_DIR"), "/rust.js")),
+    ("rust_bg.wasm", file!(env!("OUT_DIR"), "/rust_bg.wasm")),
 ];
 
 /// A module's file name and code.
-pub type Module = (&'static str, String);
+pub type Module = (&'static str, Vec<u8>);
 
 /// Files only the control panel uses stay on the PC.
 fn for_friends(path: &str) -> bool {
@@ -58,7 +51,7 @@ fn modules_with(assets: &[(String, String, Vec<u8>)]) -> Vec<Module> {
     MODULES
         .iter()
         .map(|&(name, code)| (name, code.to_owned()))
-        .chain([(BUILD, build)])
+        .chain([(BUILD, build.into_bytes())])
         .collect()
 }
 
@@ -92,31 +85,16 @@ pub fn fingerprint() -> String {
 mod tests {
     use super::*;
 
-    /// Writes the real modules to the folder `$ONLY_PHIL_WORKER_OUT`; the
-    /// Worker tests (`npm test` in cloudflare/hosted, with the variable set)
-    /// load them in workerd.
+    /// Writes the modules, as they are uploaded, to `cloudflare/hosted/build`:
+    /// the Worker tests (`npm test` there) load them in workerd.
     #[test]
     #[ignore = "writes files for the Worker tests"]
-    fn write_script() {
-        let dir = std::env::var("ONLY_PHIL_WORKER_OUT").expect("ONLY_PHIL_WORKER_OUT");
-        std::fs::create_dir_all(&dir).unwrap();
+    fn write_worker() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/cloudflare/hosted/build");
+        std::fs::create_dir_all(dir).unwrap();
         for (name, code) in modules() {
-            std::fs::write(std::path::Path::new(&dir).join(name), code).unwrap();
+            std::fs::write(std::path::Path::new(dir).join(name), code).unwrap();
         }
-    }
-
-    #[test]
-    fn every_module_is_uploaded() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/cloudflare/hosted/src");
-        let mut files: Vec<String> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|f| f.unwrap().file_name().into_string().unwrap())
-            .collect();
-        files.sort();
-        let mut uploaded: Vec<&str> = modules_with(&[]).iter().map(|(n, _)| *n).collect();
-        uploaded.sort_unstable();
-        assert_eq!(files, uploaded);
-        assert_eq!(MODULES[0].0, MAIN);
     }
 
     #[test]
@@ -128,6 +106,7 @@ mod tests {
             file("assets/control-x.js", "text/javascript", b"x"),
         ]);
         let (_, build) = modules.iter().find(|(name, _)| *name == BUILD).unwrap();
+        let build = std::str::from_utf8(build).unwrap();
         assert!(build.contains(r#""/index.html":["text/html","PHA+aGk8L3A+"]"#));
         assert!(!build.contains("control"));
         assert!(build.contains(&format!(

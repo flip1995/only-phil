@@ -1,6 +1,6 @@
 //! Web Push messages: encrypted for one browser (RFC 8291, `aes128gcm`) and
 //! signed for its push service (VAPID, RFC 8292). The Worker does the same
-//! with Web Crypto (`cloudflare/hosted/src/push.js`).
+//! with Web Crypto (`cloudflare/hosted/js/host.js`).
 
 use aes_gcm::aead::{Aead as _, KeyInit as _};
 use aes_gcm::{Aes128Gcm, Nonce};
@@ -51,6 +51,9 @@ pub struct Keys {
 }
 
 impl Keys {
+    // Once per site: kept out of the code for sending, which the Worker
+    // compiles on every start.
+    #[inline(never)]
     pub fn new() -> Self {
         let secret = new_secret();
         Self {

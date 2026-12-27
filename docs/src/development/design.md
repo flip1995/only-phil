@@ -47,7 +47,7 @@ Viewers control their own layout. The streamer controls what is streamed.
 | `src/auth.rs` | Password hashing (PBKDF2), token hashes, viewer sessions |
 | `src/db/` | Storage: schema and migrations (`schema.rs`, `schema/*.sql`), local SQLite (`local.rs`), D1 REST client (`d1.rs`), reading data and turning changes into SQL, table copy (`store.rs`) |
 | `src/hosted/` | Hosted mode: sync with D1, Wrapped copy for the Worker, setup and back to local (`mod.rs`), Cloudflare API (`cloudflare.rs`), the Worker script with the pages built in (`worker.rs`) |
-| `cloudflare/hosted/` | The hosted-mode Worker (`src/`, one module per topic, `worker.js` first), its Miniflare tests and the rules shared with Rust (`test-vectors.json`) |
+| `cloudflare/hosted/` | The hosted-mode Worker: Rust (`src/`, one file per topic), its small JavaScript side (`js/`), its Miniflare tests, and cases that both it and the app are tested with (`test-vectors.json`) |
 | `src/calendar.rs`, `src/server/calendar.rs` | The stream calendar: rules, reading and changing it, asking the Worker; its control panel API |
 | `src/push/` | Notifications: subscriptions and sending (`mod.rs`), encryption and signature (`crypto.rs`), when "Phil is live" goes out (`live.rs`), which reminders are due (`reminders.rs`) |
 | `src/media/` | Stream registry, quality settings and layers |
@@ -173,8 +173,8 @@ Optional (control panel → **Hosting**). Setup with an API token (D1 Edit,
 Workers Scripts Edit, Workers Routes Edit, Zone Read): find or create the D1
 database `only-phil`, run the migrations, copy all tables from the local file
 (or keep D1's data if the PC has none), upload the Worker `only-phil`
-(the modules in `cloudflare/hosted/src/`, with every friend-facing file of
-`web/dist` as base64 in a generated `build.js`, D1 bound as `DB`), and set the routes
+(with every friend-facing file of `web/dist` as base64 in a generated
+`build.js`, D1 bound as `DB`), and set the routes
 `host/*` → Worker and `host/api/ws*` → no Worker (the stream WebSocket goes
 straight to the PC). A Worker on the start page `host/` (the simple "PC is off" one,
 `cloudflare/offline-page.js`) would win there, so its route is pointed at the
@@ -189,8 +189,23 @@ below 0, plus a notice row and a Wrapped `gift` line with `src = 'worker'`),
 waiting notices, read-only predictions and Wrapped from `wrapped_cache`. Every
 write bumps `site.worker_changes`. Logins at the Worker have their own
 guessing limit (`login_failures`: 5 per address in 10 minutes, 30 per minute
-in total). Account rules that exist in both Rust and JavaScript are checked
-against the same cases (`cloudflare/hosted/test-vectors.json`).
+in total).
+
+**One implementation.** The Worker is Rust too, compiled to WebAssembly. The
+calendar, notifications, account and gift rules, texts, and how predictions are
+shown are the app's own files, which `cloudflare/hosted/src/lib.rs` includes by
+path; code only for the PC in them is marked `#[cfg(not(target_arch =
+"wasm32"))]`. `build.rs` builds the Worker with every build of the app, so the
+two always match. JavaScript remains for what Cloudflare offers only there:
+`js/worker.js` starts the Worker and passes requests to the PC, `js/host.js`
+gives Rust the database, requests, the cache, and Cloudflare's own encryption
+and password hashing, which take much less CPU time than Rust's. If Rust
+crashes, the running requests fail and the next one starts it afresh.
+
+Cloudflare compiles each Rust function when it first runs, which costs far more
+CPU time than running it. So the Worker is built for size, and it makes a dry run
+with made-up data while it starts (`js/warmup.js`): starting has its own limit
+(1 s) apart from the 10 ms per run.
 
 The PC polls `worker_changes` every 30 s. When it changed, it reads all data
 again, but only if nothing of its own was queued meanwhile (else it tries
@@ -244,8 +259,8 @@ never undoes a change from the admin page.
 What Phil streams this week and next week. The tables (`002_calendar.sql`) hold
 his own entries, stream-free days, leagues, the games found in them, and his
 changes to games in a table of their own, so an update never touches them. The
-view `calendar_shown` joins these and filters by team, so Rust and the Worker
-only select from it. The control panel (`/api/calendar…`) and the admin page
+view `calendar_shown` joins these and filters by team, so the code
+only selects from it. The control panel (`/api/calendar…`) and the admin page
 (`/admin/api/calendar…`) offer the same requests; friends get
 `GET /api/calendar` after the viewer login, from the PC or the Worker, without
 hidden games.
@@ -358,7 +373,7 @@ that over a restart). Accounts that have a stream open are left out, on all
 their devices. It expires after an hour.
 
 **Reminders** come from the Worker in hosted mode, else from the PC, with the
-same rules (`reminders.rs`, `reminders.js`, cases in `test-vectors.json`).
+same code (`reminders.rs`, cases in `test-vectors.json`).
 What starts within 30 minutes, is wanted and wasn't reminded of yet is due.
 `push_devices` has the choices for Phil's streams and for the own calendar with
 each browser; what is due is worked out once per different set of choices, and a

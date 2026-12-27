@@ -10,6 +10,7 @@
 
 pub mod d1;
 pub mod local;
+mod row;
 pub mod schema;
 pub mod store;
 
@@ -19,49 +20,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-
-/// One result row: column → value.
-pub type Row = serde_json::Map<String, serde_json::Value>;
-
-/// One SQL statement with its parameters (`?1`, `?2`, … as text).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stmt {
-    pub sql: String,
-    #[serde(default)]
-    pub params: Vec<String>,
-}
-
-/// `sql!("UPDATE … WHERE a = ?1", value)`: a [`Stmt`] with its parameters
-/// turned into text.
-#[macro_export]
-macro_rules! sql {
-    ($sql:expr $(, $param:expr)* $(,)?) => {
-        $crate::db::Stmt {
-            sql: ($sql).to_string(),
-            params: vec![$(($param).to_string()),*],
-        }
-    };
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DbError {
-    /// Couldn't reach the database (try again later).
-    Network(String),
-    /// The database refused a statement.
-    Sql(String),
-}
-
-impl std::fmt::Display for DbError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            DbError::Network(e) => write!(f, "can't reach the database: {e}"),
-            DbError::Sql(e) => write!(f, "database error: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for DbError {}
+pub use row::{DbError, Row, Stmt, int, set_site, text, uint};
+use serde::Serialize;
 
 pub enum Backend {
     Local(local::Local),
@@ -214,6 +174,11 @@ impl Db {
         }
     }
 
+    /// The Worker leaves a note of its changes for the PC here; the PC has none.
+    pub fn change_note(&self) -> Option<Stmt> {
+        None
+    }
+
     pub fn status(&self) -> SyncStatus {
         let mut status = self.status.lock().unwrap().clone();
         status.pending = self.queue.lock().unwrap().len();
@@ -358,29 +323,3 @@ pub fn current() -> Option<Arc<Db>> {
 
 /// The file name of the local database in the data folder.
 pub const LOCAL_FILE: &str = "only-phil.sqlite";
-
-// ---------- Row helpers ----------
-
-pub fn text(row: &Row, column: &str) -> String {
-    match row.get(column) {
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(serde_json::Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
-
-pub fn int(row: &Row, column: &str) -> i64 {
-    match row.get(column) {
-        Some(serde_json::Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f as i64))
-            .unwrap_or(0),
-        Some(serde_json::Value::String(s)) => s.trim().parse().unwrap_or(0),
-        Some(serde_json::Value::Bool(b)) => i64::from(*b),
-        _ => 0,
-    }
-}
-
-pub fn uint(row: &Row, column: &str) -> u64 {
-    int(row, column).max(0) as u64
-}

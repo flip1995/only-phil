@@ -5,29 +5,24 @@
 //! Cloudflare Worker checks the same hashes with Web Crypto while the PC is
 //! off. Cookie tokens are random; only their SHA-256 is stored.
 
+mod passwords;
+mod tokens;
+
+pub use passwords::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+pub use tokens::{SESSION_IDLE_TIMEOUT, random_token, token_hash};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD_NO_PAD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
-use sha2::{Digest as _, Sha256};
+use sha2::Sha256;
 
 use crate::db::Db;
 use crate::db::store::diff_sessions;
 
 /// Name of the session cookie on the viewer port.
 pub const SESSION_COOKIE: &str = "op_session";
-
-/// How long a login stays valid without being used: 400 days, the longest a
-/// browser keeps a cookie. Every visit renews it.
-pub const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(400 * 24 * 60 * 60);
-
-/// PBKDF2 rounds for new hashes (Cloudflare Workers allow at most 100 000).
-pub const PBKDF2_ROUNDS: u32 = 100_000;
-const PREFIX: &str = "$pbkdf2-sha256$";
 
 fn pbkdf2(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
     let mac = Hmac::<Sha256>::new_from_slice(password).expect("HMAC takes any key");
@@ -49,32 +44,8 @@ fn pbkdf2(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
 
 pub fn hash_password(password: &str) -> String {
     let salt: [u8; 16] = rand::random();
-    hash_with(password, &salt, PBKDF2_ROUNDS)
-}
-
-fn hash_with(password: &str, salt: &[u8], rounds: u32) -> String {
-    let hash = pbkdf2(password.as_bytes(), salt, rounds);
-    format!(
-        "{PREFIX}i={rounds}${}${}",
-        STANDARD_NO_PAD.encode(salt),
-        STANDARD_NO_PAD.encode(hash)
-    )
-}
-
-/// Whether `hash` is a password hash this version can check.
-pub fn is_password_hash(hash: &str) -> bool {
-    parse(hash).is_some()
-}
-
-fn parse(hash: &str) -> Option<(u32, Vec<u8>, Vec<u8>)> {
-    let rest = hash.strip_prefix(PREFIX)?;
-    let mut parts = rest.split('$');
-    let rounds: u32 = parts.next()?.strip_prefix("i=")?.parse().ok()?;
-    let decode = |s: &str| STANDARD_NO_PAD.decode(s.trim_end_matches('=')).ok();
-    let salt = decode(parts.next()?)?;
-    let expected = decode(parts.next()?)?;
-    (parts.next().is_none() && (1..=10_000_000).contains(&rounds) && expected.len() == 32)
-        .then_some((rounds, salt, expected))
+    let hash = pbkdf2(password.as_bytes(), &salt, PBKDF2_ROUNDS);
+    stored(&salt, PBKDF2_ROUNDS, &hash)
 }
 
 pub fn verify_password(password: &str, hash: &str) -> bool {
@@ -82,33 +53,7 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
         return false;
     };
     let actual = pbkdf2(password.as_bytes(), &salt, rounds);
-    // Constant time: every byte is compared.
-    actual
-        .iter()
-        .zip(&expected)
-        .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-        == 0
-}
-
-/// The shortest password the pages accept for new passwords.
-pub const MIN_PASSWORD_CHARS: usize = 4;
-
-/// Refusing a new viewer password (the Worker's admin page says the same).
-pub fn short_viewer_password() -> String {
-    format!("The password needs at least {MIN_PASSWORD_CHARS} characters.")
-}
-
-/// What is stored for a cookie token: its SHA-256, in hex.
-pub fn token_hash(token: &str) -> String {
-    Sha256::digest(token.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-pub fn random_token() -> String {
-    let bytes: [u8; 32] = rand::random();
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    same(&actual, &expected)
 }
 
 #[derive(Default)]
@@ -374,7 +319,8 @@ mod tests {
             assert!(verify_password(password, hash), "{hash}");
             assert!(!verify_password("wrong", hash));
             let (rounds, salt, _) = parse(hash).unwrap();
-            assert_eq!(hash_with(password, &salt, rounds), hash, "same encoding");
+            let made = pbkdf2(password.as_bytes(), &salt, rounds);
+            assert_eq!(stored(&salt, rounds, &made), hash, "same encoding");
         }
         assert_eq!(
             vectors["messages"]["short_viewer_password"],

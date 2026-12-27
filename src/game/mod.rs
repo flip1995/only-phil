@@ -21,7 +21,10 @@
 
 pub mod accounts;
 pub mod predictions;
+mod rules;
 
+pub use predictions::{AdminPrediction, PredictionView};
+pub use rules::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -37,8 +40,6 @@ use crate::wrapped::{self, Line};
 use accounts::{Account, Accounts, Login, clean_username, fold};
 use predictions::{Bet, Payout, Prediction, Shortfall, State};
 
-/// What buying a prediction costs (and becomes the buyer's stake).
-pub const BUY_COST: u64 = 1000;
 /// Points per award.
 pub const AWARD: u64 = 100;
 /// Predictions that may be open or locked at the same time.
@@ -95,9 +96,6 @@ pub struct Notice {
     pub always: bool,
 }
 
-/// The longest gift message, in characters.
-pub const MAX_GIFT_MESSAGE: usize = 60;
-
 /// One gift between friends, or points given (taken) in the dashboard, as
 /// kept for Phil.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -125,15 +123,6 @@ pub struct Gifts {
     pub gifts: Vec<Gift>,
 }
 
-/// A gift message as typed: control characters removed, trimmed, at most
-/// [`MAX_GIFT_MESSAGE`] characters; empty means none.
-fn clean_message(raw: &str) -> Option<String> {
-    let text: String = raw.chars().filter(|c| !c.is_control()).collect();
-    let text: String = text.trim().chars().take(MAX_GIFT_MESSAGE).collect();
-    let text = text.trim_end().to_owned();
-    (!text.is_empty()).then_some(text)
-}
-
 /// The logged-in friend, as their viewer page shows them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AccountView {
@@ -148,37 +137,6 @@ pub struct AccountView {
     pub buy_cost: u64,
 }
 
-/// A running prediction, as a friend's viewer page shows it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct PredictionView {
-    pub id: u64,
-    pub question: String,
-    /// The friend who bought it; `None`: Phil.
-    pub creator: Option<String>,
-    pub state: State,
-    pub answers: Vec<AnswerView>,
-    pub pot: u64,
-    pub bettors: u32,
-    pub mine: Option<MyBet>,
-    /// This friend bought it: they may lock and resolve it.
-    pub manage: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct AnswerView {
-    pub text: String,
-    pub points: u64,
-    pub bettors: u32,
-    /// Share of the pot, 0–100.
-    pub percent: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct MyBet {
-    pub answer: usize,
-    pub amount: u64,
-}
-
 /// A friend in the control panel's user list.
 #[derive(Debug, Clone, Serialize)]
 pub struct UserRow {
@@ -188,16 +146,6 @@ pub struct UserRow {
     pub opted_out: bool,
     pub created: u64,
     pub online: bool,
-}
-
-/// A prediction in the control panel (everything, plus the pools).
-#[derive(Debug, Clone, Serialize)]
-pub struct AdminPrediction {
-    #[serde(flatten)]
-    pub prediction: Prediction,
-    pub pot: u64,
-    /// Points and bettors per answer.
-    pub pools: Vec<(u64, u32)>,
 }
 
 /// Every prediction ever, for the history.
@@ -234,24 +182,11 @@ struct GameState {
     waiting_for_db: bool,
 }
 
-/// Messages the Worker shows too (cloudflare/hosted/test-vectors.json).
-pub const WRONG_LOGIN: &str = "Wrong name or password.";
-pub const LINK_INVALID: &str = "This link doesn't work (any more). Ask Phil for a new one.";
 /// While hosted mode runs from an earlier run's copy (see `waiting_for_db`).
 pub const WAITING_FOR_DB: &str = "Waiting for the database: try again in a moment.";
 /// Predictions without a stream.
 pub const NO_STREAM_START: &str = "Start a stream first.";
 pub const NO_STREAM_BET: &str = "Predictions open during streams.";
-pub const NO_STREAM_ASK: &str = "You can start a prediction while Phil streams.";
-/// How long a password link works.
-pub const LINK_VALID_SECS: u64 = 7 * 24 * 3600;
-
-pub fn short_password() -> String {
-    format!(
-        "Use at least {} characters for the password.",
-        crate::auth::MIN_PASSWORD_CHARS
-    )
-}
 
 pub struct Game {
     db: RwLock<Arc<Db>>,
@@ -437,7 +372,7 @@ impl Game {
         if password.chars().count() < crate::auth::MIN_PASSWORD_CHARS {
             return Err(short_password());
         }
-        let taken = || format!("\"{username}\" is taken. Pick another name or log in.");
+        let taken = || name_taken(&username);
         {
             let state = self.state.lock().unwrap();
             if state.waiting_for_db {
@@ -570,10 +505,7 @@ impl Game {
 
     pub fn set_opt_out(&self, username: &str, opted_out: bool) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
-        let account = state
-            .accounts
-            .find_mut(username)
-            .ok_or("No such account.")?;
+        let account = state.accounts.find_mut(username).ok_or(NO_ACCOUNT)?;
         account.opted_out = opted_out;
         self.save_accounts(&mut state);
         drop(state);
@@ -699,7 +631,7 @@ impl Game {
         let creator = match actor {
             Actor::Phil => None,
             Actor::User(user) => {
-                let account = state.accounts.find(user).ok_or("No such account.")?;
+                let account = state.accounts.find(user).ok_or(NO_ACCOUNT)?;
                 if let Some(problem) = Self::buy_problem(&state, account) {
                     return Err(problem);
                 }
@@ -1034,34 +966,7 @@ impl Game {
             .predictions
             .iter()
             .filter(|p| p.state.unresolved())
-            .map(|p| {
-                let pot = p.pot();
-                let answers = p
-                    .answers
-                    .iter()
-                    .zip(p.pools())
-                    .map(|(text, (points, bettors))| AnswerView {
-                        text: text.clone(),
-                        points,
-                        bettors,
-                        percent: (points * 100).checked_div(pot).unwrap_or(0) as u32,
-                    })
-                    .collect();
-                PredictionView {
-                    id: p.id,
-                    question: p.question.clone(),
-                    creator: p.creator.clone(),
-                    state: p.state,
-                    answers,
-                    pot,
-                    bettors: p.bets.len() as u32,
-                    mine: p.bet_of(&me).map(|b| MyBet {
-                        answer: b.answer,
-                        amount: b.amount,
-                    }),
-                    manage: p.creator.as_deref() == Some(me.as_str()),
-                }
-            })
+            .map(|p| p.view_for(&me))
             .collect()
     }
 
@@ -1073,28 +978,23 @@ impl Game {
     /// gift too: blocking is about predictions only.
     pub fn gift(&self, from: &str, to: &str, amount: u64, message: &str) -> Result<u64, String> {
         if amount == 0 {
-            return Err("Gift at least 1 ★.".into());
+            return Err(GIFT_NOTHING.into());
         }
         let message = clean_message(message);
         let mut state = self.state.lock().unwrap();
         let giver = state
             .accounts
             .find(from)
-            .ok_or("Log in to your account first.")?
+            .ok_or(LOG_IN_FIRST)?
             .username
             .clone();
-        let receiver = state
-            .accounts
-            .find(to)
-            .ok_or("There's no friend with that name.")?
-            .username
-            .clone();
+        let receiver = state.accounts.find(to).ok_or(NO_FRIEND)?.username.clone();
         if fold(&giver) == fold(&receiver) {
-            return Err("You can't gift points to yourself.".into());
+            return Err(GIFT_SELF.into());
         }
         let balance = state.accounts.find(&giver).map_or(0, |a| a.points);
         if amount > balance {
-            return Err(format!("You have {balance} ★."));
+            return Err(gift_too_much(balance));
         }
         let after = balance - amount;
         if let Some(a) = state.accounts.find_mut(&giver) {
@@ -1116,10 +1016,7 @@ impl Game {
         self.save_gifts(&mut state);
         drop(state);
         tracing::info!(from = %giver, to = %receiver, amount, "points gifted");
-        let text = match &message {
-            Some(m) => format!("{giver} gave you {amount} ★: {m}"),
-            None => format!("{giver} gave you {amount} ★."),
-        };
+        let text = gift_notice(&giver, amount, message.as_deref());
         let (ts, tz) = Self::line_time();
         self.changed(
             vec![Notice {
@@ -1199,31 +1096,18 @@ impl Game {
             .predictions
             .iter()
             .rev()
-            .map(|p| AdminPrediction {
-                prediction: p.clone(),
-                pot: p.pot(),
-                pools: p.pools(),
-            })
+            .map(|p| p.clone().into())
             .collect()
     }
-
-    /// The most Phil can give or take in one go.
-    pub const MAX_GIFT: i64 = 1_000_000;
 
     /// Phil gives (`amount` > 0) or takes points; a balance never goes below 0.
     /// Returns the new balance. Not counted as points earned in Wrapped.
     pub fn give_points(&self, username: &str, amount: i64) -> Result<u64, String> {
-        if amount == 0 || amount.abs() > Self::MAX_GIFT {
-            return Err(format!(
-                "Enter a number from -{0} to {0}, not 0.",
-                Self::MAX_GIFT
-            ));
+        if amount == 0 || amount.abs() > MAX_GIVEN {
+            return Err(bad_given());
         }
         let mut state = self.state.lock().unwrap();
-        let account = state
-            .accounts
-            .find_mut(username)
-            .ok_or("No such account.")?;
+        let account = state.accounts.find_mut(username).ok_or(NO_ACCOUNT)?;
         let before = account.points;
         account.points = if amount > 0 {
             before.saturating_add(amount.unsigned_abs())
@@ -1263,10 +1147,7 @@ impl Game {
 
     pub fn set_blocked(&self, username: &str, blocked: bool) -> Result<(), String> {
         let mut state = self.state.lock().unwrap();
-        let account = state
-            .accounts
-            .find_mut(username)
-            .ok_or("No such account.")?;
+        let account = state.accounts.find_mut(username).ok_or(NO_ACCOUNT)?;
         account.blocked_from_creating = blocked;
         self.save_accounts(&mut state);
         drop(state);
@@ -1282,10 +1163,7 @@ impl Game {
         }
         let hash = hash_password(password);
         let mut state = self.state.lock().unwrap();
-        let account = state
-            .accounts
-            .find_mut(username)
-            .ok_or("No such account.")?;
+        let account = state.accounts.find_mut(username).ok_or(NO_ACCOUNT)?;
         account.hash = hash;
         let name = account.username.clone();
         let key = fold(username);
@@ -1313,13 +1191,7 @@ impl Game {
             if state.waiting_for_db {
                 return Err(WAITING_FOR_DB.into());
             }
-            fold(
-                &state
-                    .accounts
-                    .find(username)
-                    .ok_or("No such account.")?
-                    .username,
-            )
+            fold(&state.accounts.find(username).ok_or(NO_ACCOUNT)?.username)
         };
         let token = random_token();
         self.db().push(vec![
@@ -1416,16 +1288,8 @@ impl Game {
         state.progress.remove(&key);
         state.notices.retain(|n| n.name_key != key);
         self.save_accounts(&mut state);
-        // Also rows the PC doesn't keep or hasn't read yet: a new account
-        // with the same name must not inherit them.
-        self.db().push(vec![
-            sql!("DELETE FROM logins WHERE name_key = ?1", key.clone()),
-            sql!(
-                "DELETE FROM password_links WHERE name_key = ?1",
-                key.clone()
-            ),
-            sql!("DELETE FROM notices WHERE name_key = ?1", key.clone()),
-        ]);
+        // Also rows the PC doesn't keep or hasn't read yet.
+        self.db().push(accounts::forget(&key));
         drop(state);
         self.viewers.lock().unwrap().retain(|_, u| fold(u) != key);
         tracing::info!(%username, "account deleted");
@@ -1436,6 +1300,7 @@ impl Game {
 
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
+    use super::predictions::MyBet;
     use super::*;
 
     /// A game on a fresh in-memory database, with a stream running.
@@ -1559,7 +1424,7 @@ mod tests {
         assert_eq!(notices.try_recv().unwrap().text, "Phil took 200 ★.");
         assert_eq!(notices.try_recv().unwrap().text, "Phil took 300 ★.");
         assert!(game.give_points("Max", 0).is_err());
-        assert!(game.give_points("Max", Game::MAX_GIFT + 1).is_err());
+        assert!(game.give_points("Max", MAX_GIVEN + 1).is_err());
         // Listed (newest first) with what really moved, marked as the dashboard's.
         let listed: Vec<(u64, bool, bool)> = game
             .gifts()
@@ -1791,9 +1656,12 @@ mod tests {
                 "INSERT INTO notices (name_key, text, at) VALUES ('max', 'Anna gave you 5 ★.', CAST(?1 AS INTEGER))",
                 now()
             ),
+            sql!("INSERT INTO push_choices (name_key) VALUES ('max')"),
+            sql!("INSERT INTO calendar_choices (name_key) VALUES ('max')"),
         ]);
         game.delete("Max").unwrap();
-        for table in ["logins", "password_links", "notices"] {
+        let tables = ["logins", "password_links", "notices"];
+        for table in tables.iter().chain(&["push_choices", "calendar_choices"]) {
             assert_eq!(rows_for(&db, table, "max").await, 0, "{table}");
         }
         let game = reopen(&db).await;

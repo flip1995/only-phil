@@ -181,15 +181,21 @@ impl Api {
             "compatibility_date": "2025-09-01",
             "bindings": [{ "type": "d1", "name": "DB", "id": database_id }],
         });
-        let part = |text: String, mime: &str| {
-            reqwest::multipart::Part::text(text)
+        let part = |data: Vec<u8>, mime: &str| {
+            reqwest::multipart::Part::bytes(data)
                 .mime_str(mime)
                 .map_err(|e| e.to_string())
         };
-        let mut form = reqwest::multipart::Form::new()
-            .part("metadata", part(metadata.to_string(), "application/json")?);
+        let mut form = reqwest::multipart::Form::new().part(
+            "metadata",
+            part(metadata.to_string().into_bytes(), "application/json")?,
+        );
         for (file, code) in modules {
-            let code = part(code, "application/javascript+module")?.file_name(file);
+            let mime = match file.ends_with(".wasm") {
+                true => "application/wasm",
+                false => "application/javascript+module",
+            };
+            let code = part(code, mime)?.file_name(file);
             form = form.part(file, code);
         }
         self.call(
@@ -429,7 +435,7 @@ mod tests {
             "only-phil",
             vec![
                 ("worker.js", "export default {}".into()),
-                ("build.js", String::new()),
+                ("build.js", Vec::new()),
             ],
             "db-1",
         )

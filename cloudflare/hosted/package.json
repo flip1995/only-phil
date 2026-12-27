@@ -1,7 +1,7 @@
 {
   "name": "only-phil-hosted-worker",
   "private": true,
-  "description": "Tests for the hosted-mode Worker (only-phil uploads src/ itself).",
+  "description": "Tests for the hosted-mode Worker (only-phil builds and uploads it itself).",
   "type": "module",
   "scripts": {
     "test": "node --test test/"
