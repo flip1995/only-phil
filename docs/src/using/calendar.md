@@ -16,10 +16,24 @@ Under **Calendar** in the control panel (and on the
   or with **Update** (one league) and **Update all**. Click a game to hide it or
   change its title or time; updates keep your changes.
 
+The teams to pick from are those in the games found so far; **Update teams** gets
+the league's full list, which is then saved. Once a season is enough.
+
 You can add up to 12 leagues. TheSportsDB's free access allows only a few
 requests a minute, so an update may pause for a minute or two, even within a
 league; **Retry now** tries right away. Leagues without match days there (mostly
 those with games every day) show at most 3 games per day.
 
+## Your friends' own calendars
+
+With **My calendar**, friends with an account can hide your streams and add games
+of your leagues, also those you don't stream or have hidden. Only they see that.
+Games you don't stream have another colour there and say "Not streamed". They
+pick from the leagues you added and the teams in their lists, so press **Update
+teams** once for each league.
+
+## Reminders
+
 Friends can get a [reminder](notifications.md) 30 minutes before each entry, for
-your own ones and per league. There are none on stream-free days.
+your own ones and per league. There are none for your streams on stream-free
+days. For the games in their own calendar, they can turn on reminders too.

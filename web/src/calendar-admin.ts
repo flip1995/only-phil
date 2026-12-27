@@ -4,6 +4,7 @@
 import { dayText, WeekView } from "./calendar";
 import { addDays, type CalendarData, dayAt, daysBetween, type Entry, type Game, type Item, localZone, mondayOf } from "./calendar-days";
 import { dateText, parseDate, parseTime, timeText } from "./dates";
+import { button, dialog, field } from "./dialog";
 import { el, when } from "./game-lists";
 
 type FoundGame = Game & {
@@ -20,7 +21,10 @@ type League = {
   sport: string;
   /** Empty: every game. With "": also every game, but those of the other teams stand alone. */
   teams: string[];
+  /** Those asked for with "Update teams", and whoever plays in the games found. */
   known_teams: string[];
+  /** Last "Update teams" (Unix seconds, 0: never). */
+  teams_at: number;
   /** Last update that worked (Unix seconds, 0: never). */
   synced: number;
   /** Why the last one failed. */
@@ -43,47 +47,7 @@ class ApiError extends Error {
 }
 
 const edited = (g: FoundGame) => !!g.hidden || g.title !== g.found_title || g.start !== g.found_start || g.day !== g.found_day;
-const button = (label: string, props: Partial<HTMLButtonElement> = {}) => el("button", { type: "button", ...props }, label);
 const longDay = (day: string) => dayText(day, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
-
-/** A form in a dialog; `save` closes it unless it throws. */
-function dialog(title: string, fields: Node[], save: () => Promise<unknown>, extra: { label?: string; act: () => Promise<unknown> }[] = []) {
-  const error = el("p", { className: "error" });
-  error.setAttribute("role", "alert");
-  const cancel = button("Cancel");
-  const submit = el("button", { type: "submit", className: "primary" }, "Save");
-  const form = el("form", {}, el("h3", {}, title), ...fields, error);
-  const box = el("dialog", { className: "dialog-box cal-dialog" }, form);
-  const run = async (work: () => Promise<unknown>) => {
-    submit.disabled = true;
-    error.textContent = "";
-    try {
-      await work();
-      box.close();
-    } catch (e) {
-      error.textContent = (e as Error).message;
-    } finally {
-      submit.disabled = false;
-    }
-  };
-  const others = extra.map(({ label = "Delete", act }) => {
-    const other = button(label, { className: "danger" });
-    other.addEventListener("click", () => run(act));
-    return other;
-  });
-  form.append(el("div", { className: "row dialog-actions" }, ...others, cancel, submit));
-  cancel.addEventListener("click", () => box.close());
-  form.addEventListener("submit", (e) => {
-    e.preventDefault();
-    run(save);
-  });
-  box.addEventListener("close", () => box.remove());
-  document.body.append(box);
-  box.showModal();
-  return box;
-}
-
-const field = (label: string, input: HTMLElement) => el("label", { className: "cal-field" }, el("span", {}, label), input);
 
 // Browsers show their own date and time inputs in the browser's language
 // (12/31/2026, 8:15 PM), so these are text fields.
@@ -425,7 +389,8 @@ export class CalendarSection {
   private pickTeams(l: League, then?: () => void) {
     const all = el("input", { type: "checkbox", checked: !l.teams.length || l.teams.includes("") });
     const picked = l.teams.filter(Boolean);
-    const status = el("p", { className: "hint" });
+    const asked = (at: number) => (at ? `Team list from ${when(at)}.` : "The full team list wasn't asked for yet: these play in the games found.");
+    const status = el("p", { className: "hint" }, asked(l.teams_at));
     status.setAttribute("role", "status");
     const list = el("div", { className: "cal-teams" });
     const inputs = () => [...list.querySelectorAll("input")];
@@ -440,6 +405,7 @@ export class CalendarSection {
     show([...l.known_teams, ...picked]);
     const typed = el("input", { type: "text", maxLength: 60, placeholder: "Another team" });
     const add = button("Add");
+    const updateTeams = button("Update teams", { title: "Asks TheSportsDB for the league's teams" });
     const addTyped = () => {
       const name = typed.value.trim();
       typed.value = "";
@@ -461,7 +427,7 @@ export class CalendarSection {
         el("p", { className: "hint" }, "Teams whose games always get their own entry:"),
         list,
         status,
-        el("div", { className: "row" }, typed, add),
+        el("div", { className: "row" }, updateTeams, typed, add),
       ],
       () => {
         addTyped();
@@ -471,7 +437,9 @@ export class CalendarSection {
       },
     );
     if (then) opened.addEventListener("close", then);
-    const getTeams = () => {
+    // Only when asked: TheSportsDB allows few requests.
+    updateTeams.addEventListener("click", () => {
+      updateTeams.disabled = true;
       status.textContent = "Getting the league's teams…";
       this.patiently(
         () => this.api<{ teams: string[] }>("POST", `/leagues/${l.id}/teams`, {}),
@@ -480,16 +448,16 @@ export class CalendarSection {
       ).then(
         ({ teams }) => {
           show(teams);
-          status.textContent = "";
+          l.teams_at = Math.floor(Date.now() / 1000);
+          status.textContent = teams.length ? `${teams.length} teams found.` : "TheSportsDB names no teams for this league.";
+          updateTeams.disabled = false;
         },
         (e) => {
-          const retry = button("Retry");
-          retry.addEventListener("click", getTeams);
-          status.replaceChildren(el("span", { className: "cal-wait" }, `Couldn't get all teams: ${(e as Error).message}`, retry));
+          status.textContent = `Couldn't get the teams: ${(e as Error).message}`;
+          updateTeams.disabled = false;
         },
       );
-    };
-    getTeams();
+    });
   }
 
   private addForm(): HTMLElement {

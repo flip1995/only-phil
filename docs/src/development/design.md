@@ -72,7 +72,8 @@ Viewers control their own layout. The streamer controls what is streamed.
 | `web/src/login.ts`, `web/src/wrapped.ts` | Shared login form (viewer password, optional account); the Wrapped slideshow |
 | `web/src/stats.ts` | The viewer's Stats panel (D key): connection and frame numbers from `getStats()`, JSON export |
 | `web/src/game.ts`, `web/src/dashboard-game.ts` | Account menu, prediction cards and toasts; the control panel's Predictions and Users |
-| `web/src/calendar-days.ts`, `calendar.ts`, `calendar-admin.ts` | The calendar: which entry is on which day (no DOM), the week view and the friends' calendar, Phil's section for the control panel and the admin page |
+| `web/src/calendar-days.ts`, `calendar.ts`, `calendar-admin.ts` | The calendar: which entry is on which day (no DOM), the week view and the friends' calendar with "My calendar", Phil's section for the control panel and the admin page |
+| `web/src/dialog.ts` | Forms in dialogs, for both calendars |
 | `web/src/notifications.ts`, `web/public/sw.js` | The bell menu; the service worker that shows notifications |
 | `web/src/admin.ts`, `web/src/game-lists.ts` | The online admin page; the lists of accounts, gifts and predictions it shares with the control panel |
 
@@ -259,6 +260,23 @@ Calendar changes on the PC go to the database at once instead of into the
 queue, so the page shows what is really stored. Hosted, the PC keeps the
 friends' calendar for a minute, or until it or the Worker changed something.
 
+**My calendar.** `calendar_choices` (`004_my_calendar.sql`) has what an account's
+calendar shows: Phil's streams or not, and its own games as league numbers with
+team names (none: every game). `GET /api/calendar/mine` returns that, what there
+is to pick from, and the picked games. The view `calendar_all` has every stored
+game with Phil's changes applied and says whether he streams it, so this needs no
+requests to TheSportsDB. The page puts both calendars together (`withMine` in
+`calendar-days.ts`), each game once; `/api/calendar` stays the same for everybody.
+Phil's teams match as part of a name, a friend's picks only whole names.
+
+A league's teams are those in its stored games and in `calendar_teams`, which is
+written only when Phil presses **Update teams**.
+
+Without its tables, the Worker skips the reminders silently. So a new Worker that
+needs new tables may only go live after they exist. The app does it in that
+order: it migrates the database, then uploads the Worker. Migrations must also
+run on a database that has their tables already.
+
 **Games** come from TheSportsDB's v1 API. There is no code for a certain league
 or sport. Only the Worker asks: nightly it works without the PC, and friends'
 browsers never contact another site. The free key returns at most 3 games per
@@ -274,7 +292,7 @@ the whole round is at 00:00. Any failure keeps the league's games and is shown.
 Answers are untrusted: size limit, timeout, no redirects, checked ids, cut
 texts, and the pages only ever insert them as text.
 
-**Teams and conferences.** The team picker shows everybody who plays in the
+**Teams and conferences.** **Update teams** looks up everybody who plays in the
 league's last and next round (`eventspastleague.php`, `eventsnextleague.php`,
 `eventsround.php`). With all teams, the pages show games of one league that
 start at the same time as one entry; stored they stay single games. Teams picked
@@ -341,7 +359,10 @@ their devices. It expires after an hour.
 
 **Reminders** come from the Worker in hosted mode, else from the PC, with the
 same rules (`reminders.rs`, `reminders.js`, cases in `test-vectors.json`).
-Everything that starts within 30 minutes and wasn't reminded of yet is due.
+What starts within 30 minutes, is wanted and wasn't reminded of yet is due.
+`push_devices` has the choices for Phil's streams and for the own calendar with
+each browser; what is due is worked out once per different set of choices, and a
+game in both comes once.
 `push_subscriptions.reminded` holds the last start a browser was reminded of and
 is written before sending, so nobody gets one twice; something added at the last
 minute that starts before it gets none. Stream-free days count in Phil's time

@@ -82,12 +82,18 @@ While nothing streams, the page shows what Phil plans to stream this week and
 next week, in your time zone. During a stream, **Calendar** at the top opens it
 beside the streams.
 
+Logged in to your account, **My calendar** makes it your own, on all your
+devices. Untick **Phil's streams** to hide what he plans, and under **My games**
+add leagues, or only some of their teams. Games Phil doesn't stream have another
+colour and say "Not streamed". **Reset** brings Phil's calendar back.
+
 ## Notifications
 
 Logged in to your account, you see a bell at the top. It turns on notifications
 on this device, also while the page is closed: when **Phil is live**, and **30
-minutes before planned streams**. Untick what you don't want, also single
-leagues; that counts for all your devices. **Send a test** shows whether they
+minutes before** things start: Phil's streams, and if you tick it, the games in
+your own calendar. Untick what you don't want, also single leagues; that counts
+for all your devices. **Send a test** shows whether they
 arrive.
 
 - **Android and PC:** click the bell, then **Turn on**, and allow notifications
@@ -96,6 +102,11 @@ arrive.
   from there, log in, and tap the bell.
 - **Brave:** first turn on **Use Google services for push messaging** in its
   privacy settings.
+- **Firefox says it blocks them, without asking you:** on this page, press
+  Ctrl+I and open **Permissions**. At **Send Notifications**, untick **Use
+  Default** and choose **Allow**, then reload the page. (For all sites: under
+  **Settings → Privacy & Security → Notifications → Settings…**, untick **Block
+  new requests asking to allow notifications**.)
 
 Do it on each device where you want them. Logging out of your account stops them
 on that device. After Phil changes the password, open the page and log in once,

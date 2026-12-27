@@ -545,6 +545,10 @@ a.button.help {
   padding-block: 2px;
 }
 
+.bell-group {
+  margin: 6px 0 0;
+}
+
 .bell-menu ol {
   margin: 0;
   padding-left: 20px;
@@ -1605,6 +1609,47 @@ a.button.help {
   border-left-color: #00aff0;
 }
 
+/* Only in the friend's own calendar. */
+.cal-item.extra {
+  border-left: 3px dashed #e0a030;
+  background: rgba(224, 160, 48, 0.12);
+}
+
+.cal-item .cal-not,
+.cal-key-extra {
+  color: #e0a030;
+}
+
+.cal-mine {
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  gap: 6px 12px;
+}
+
+.cal-mine:not(:has(button:not([hidden]))) {
+  display: none;
+}
+
+.cal-about {
+  margin: 0;
+}
+
+.cal-pick-league > label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cal-pick-league .cal-teams {
+  margin: 8px 0 4px 12px;
+  max-height: 30vh;
+}
+
+.cal-teams[hidden] {
+  display: none;
+}
+
 .cal-item.past,
 .cal-item.off {
   opacity: 0.6;
@@ -1724,6 +1769,10 @@ button.cal-open:hover {
 
 .cal-dot.some {
   background: var(--accent);
+}
+
+.cal-dot.extra {
+  background: #e0a030;
 }
 
 /* Phil's controls */

@@ -46,6 +46,7 @@ what works and what is missing.
 | `/admin` says "Not logged in with Cloudflare Access" | Access doesn't cover the page, or the team name or AUD tag in D1 is another one. Check steps 2, 4 and 5 of the [admin page](../options/admin.md). |
 | A league says "The last update failed" | It keeps the games it had, and the next night tries again. With "too many requests", wait two minutes, then click the league's **Update**. |
 | A friend gets no notifications | The bell only shows while they are logged in to their account. They click it, then **Send a test**. If it says "Sent" but nothing shows up, the phone or PC itself blocks them: check its notification settings for the browser, battery saving and "do not disturb". After a new viewer or account password they have to log in again. |
+| The bell says the browser blocks notifications | The browser refuses them for this site or, more often, for all sites, and then never asks. In Firefox the friend presses Ctrl+I on the page, opens **Permissions**, unticks **Use Default** at **Send Notifications**, chooses **Allow** and reloads. If it still says so: in `about:config`, `permissions.default.desktop-notification` must be 0, not 2. |
 | The calendar's games don't update at night, or no reminders come | In Cloudflare, open the Worker `only-phil` → **Settings** → **Trigger Events**: there should be two Cron Triggers, `*/3 3 * * *` (games) and `* * * * *` (reminders). **Update the site Worker** under **Hosting** sets them again and says why if it can't. |
 
 ## Starting only-phil

@@ -116,7 +116,10 @@ class OfflineView {
       this.bell.menu,
       helpButton(),
     );
-    this.game.onAccount = (name) => this.bell.setAccount(name);
+    this.game.onAccount = (name) => {
+      this.bell.setAccount(name);
+      this.calendar.setAccount(name);
+    };
     const message = el(
       "div",
       { className: "offline-message" },
@@ -303,7 +306,10 @@ class Viewer {
       helpButton(),
       fullscreen,
     );
-    this.game.onAccount = (name) => this.bell.setAccount(name);
+    this.game.onAccount = (name) => {
+      this.bell.setAccount(name);
+      this.calendar.setAccount(name);
+    };
     this.root = el(
       "div",
       { className: "viewer" },

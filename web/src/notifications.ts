@@ -10,8 +10,18 @@ import { placeMenu } from "./game";
 const KEY = "push";
 const OWN = "own";
 
-type Choices = { live: boolean; reminders: boolean; muted: string[] };
-type Info = { key: string; leagues: { id: string; name: string }[]; choices: Choices };
+type League = { id: string; name: string };
+type Choices = {
+  live: boolean;
+  /** Before Phil's streams, without these leagues (and OWN). */
+  reminders: boolean;
+  muted: string[];
+  /** Before the games in "My calendar", without these leagues. */
+  mine: boolean;
+  mine_muted: string[];
+};
+/** `my_leagues`: those with games in "My calendar". */
+type Info = { key: string; leagues: League[]; my_leagues: League[]; choices: Choices };
 
 const BELL =
   '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2 2 0 0 0 4 0"/></svg>';
@@ -163,7 +173,7 @@ export class Notifications {
         : [this.hint("This browser can't show notifications.")];
     }
     if (Notification.permission === "denied") {
-      return [this.hint("They are blocked for this page. Allow them in your browser's settings for this site, then reload.")];
+      return [this.hint("Your browser blocks notifications, for this site or for all sites. Allow them in its settings, then reload. The ? shows how.")];
     }
     const button = el("button", { className: "primary", disabled: this.busy }, "Turn on");
     button.addEventListener("click", () => this.run(() => this.turnOn()));
@@ -183,23 +193,30 @@ export class Notifications {
     return [...(this.info ? this.choiceBoxes(this.info) : []), el("div", { className: "row" }, test, off)];
   }
 
-  private choiceBoxes({ choices, leagues }: Info): HTMLElement[] {
-    const box = (label: string, checked: boolean, change: (on: boolean) => Choices, className = "") => {
+  private choiceBoxes({ choices, leagues, my_leagues }: Info): HTMLElement[] {
+    const box = (label: string, checked: boolean, change: (on: boolean) => Partial<Choices>, className = "") => {
       const input = el("input", { type: "checkbox", checked, disabled: this.busy });
-      input.addEventListener("change", () => this.run(() => this.choose(change(input.checked))));
+      input.addEventListener("change", () => this.run(() => this.choose({ ...choices, ...change(input.checked) })));
       return el("label", { className }, input, label);
     };
-    const source = (id: string, name: string) =>
-      box(
-        name,
-        !choices.muted.includes(id),
-        (on) => ({ ...choices, muted: on ? choices.muted.filter((m) => m !== id) : [...choices.muted, id] }),
-        "sub",
+    /** The leagues below a ticked box, to leave some out. */
+    const sources = (list: League[], key: "muted" | "mine_muted") =>
+      list.map(({ id, name }) =>
+        box(
+          name,
+          !choices[key].includes(id),
+          (on) => ({ [key]: on ? choices[key].filter((m) => m !== id) : [...choices[key], id] }),
+          "sub",
+        ),
       );
+    const none = el("p", { className: "hint sub" }, "Pick games under “My calendar” in the calendar first.");
     return [
-      box("Phil is live", choices.live, (live) => ({ ...choices, live })),
-      box("30 minutes before planned streams", choices.reminders, (reminders) => ({ ...choices, reminders })),
-      ...(choices.reminders ? [...leagues.map((l) => source(l.id, l.name)), source(OWN, "Everything else")] : []),
+      box("Phil is live", choices.live, (live) => ({ live })),
+      el("p", { className: "bell-group" }, "30 minutes before:"),
+      box("Phil's streams", choices.reminders, (reminders) => ({ reminders })),
+      ...(choices.reminders ? sources([...leagues, { id: OWN, name: "Everything else" }], "muted") : []),
+      box("My calendar", choices.mine, (mine) => ({ mine })),
+      ...(choices.mine ? (my_leagues.length ? sources(my_leagues, "mine_muted") : [none]) : []),
       this.hint("These apply to all your devices."),
     ];
   }

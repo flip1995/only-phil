@@ -15,6 +15,9 @@ friends pick what they want, once for all their devices:
   with a set time. There are none on stream-free days, and none for hidden,
   postponed or cancelled games. What starts at the same time comes as one
   notification. Friends can switch off single leagues and your own entries.
+  They can also turn on reminders for the games in their
+  [own calendar](calendar.md#your-friends-own-calendars); those you don't stream
+  say "not streamed by Phil". A game in both comes once.
 
 Trying something out? Untick **Notify friends when I go live** under **Streams**
 in the control panel first. If you tick it again while you stream, friends hear

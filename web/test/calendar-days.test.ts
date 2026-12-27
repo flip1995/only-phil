@@ -1,7 +1,7 @@
 // Run with `npm test` (Node runs TypeScript by itself).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type CalendarData, dayAt, daysBetween, type Entry, instant, itemsByDay, mondayOf, twoWeeks } from "../src/calendar-days.ts";
+import { type CalendarData, dayAt, daysBetween, type Entry, instant, itemsByDay, mondayOf, twoWeeks, withMine } from "../src/calendar-days.ts";
 
 const BERLIN = "Europe/Berlin";
 const at = (iso: string) => Date.parse(iso);
@@ -116,4 +116,29 @@ test("games, open times and stream-free days", () => {
     "2027-03-26: Own@2027-03-26T19:00",
     "2027-03-26: free open@open",
   ]);
+});
+
+test("an own calendar: Phil's streams and picked games, each once", () => {
+  const all = { conference: 1 };
+  const soon = "2027-01-09T14:30:00Z";
+  const data: CalendarData = {
+    entries: [entry({ day: "2027-01-09" })],
+    games: [game("team", soon), game("a", soon, all), game("b", soon, all), game("c", soon, all)],
+    free_days: ["2027-01-10"],
+  };
+  const look = (d: CalendarData) => d.games.map((g) => `${g.id}${g.conference ? " conference" : ""}${g.extra ? " extra" : ""}`).sort();
+  const games = [game("a", soon, { conference: 0 }), game("team", soon, all), game("x", soon, all), game("y", soon, { conference: 0 })];
+
+  const both = withMine(data, { streams: true, games });
+  assert.deepEqual(look(both), ["a", "b conference", "c conference", "team", "x conference extra", "y extra"]);
+  assert.deepEqual([both.entries.length, both.free_days.length], [1, 1]);
+  const own = withMine(data, { streams: false, games });
+  assert.deepEqual(look(own), ["a", "team", "x conference extra", "y extra"]);
+  assert.deepEqual([own.entries, own.free_days], [[], []]);
+  assert.deepEqual(look(withMine(data, { streams: true, games: [] })), look(data));
+
+  // Conferences of streamed and other games stay apart.
+  const mixed = withMine(data, { streams: true, games: [game("x", soon, all), game("y", soon, all)] });
+  const items = [...itemsByDay(mixed, at("2027-01-08T12:00:00Z"), BERLIN).values()].flat();
+  assert.deepEqual(items.filter((i) => i.games).map((i) => i.games!.map((g) => g.id).join()).sort(), ["a,b,c", "x,y"]);
 });

@@ -1,9 +1,11 @@
 // The stream calendar as everybody sees it: this week and next week, whole
 // weeks where there is room, else one day at a time. The viewer page shows
 // it as it is (`FriendCalendar`); calendar-admin.ts adds Phil's controls.
-import { type CalendarData, dayAt, type Game, type Item, itemsByDay, twoWeeks } from "./calendar-days";
+import { type CalendarData, dayAt, type Game, type Item, itemsByDay, type Mine, twoWeeks, withMine } from "./calendar-days";
 import { timeText } from "./dates";
+import { button, dialog } from "./dialog";
 import { el } from "./game-lists";
+import { post } from "./login";
 
 const REFRESH_MS = 5 * 60_000;
 /** A stream that began this long ago is over, as far as the calendar knows. */
@@ -35,18 +37,20 @@ export class WeekView<G extends Game = Game> {
       "div",
       { className: "cal-strip" },
       ...days.map((day) => {
-        const count = items.get(day)!.length;
+        const list = items.get(day)!;
+        const count = list.length;
+        const extra = list.every(({ game, games }) => (game ?? games?.[0])?.extra);
         const button = el(
           "button",
           { type: "button", className: this.classes("cal-pick", day, today, free) },
           el("small", {}, dayText(day, { weekday: "short" })),
           dayText(day, { day: "numeric" }),
-          el("span", { className: `cal-dot${count ? " some" : ""}` }),
+          el("span", { className: `cal-dot${count ? " some" : ""}${count && extra ? " extra" : ""}` }),
         );
         button.dataset.day = day;
         button.setAttribute(
           "aria-label",
-          `${dayText(day, { weekday: "long", day: "numeric", month: "long" })}, ${free.has(day) ? "stream-free, " : ""}${count} planned`,
+          `${dayText(day, { weekday: "long", day: "numeric", month: "long" })}, ${free.has(day) ? "stream-free, " : ""}${count} ${extra && count ? "not streamed" : "planned"}`,
         );
         button.setAttribute("aria-pressed", String(day === this.selected));
         button.addEventListener("click", () => this.select(day));
@@ -115,14 +119,16 @@ export class WeekView<G extends Game = Game> {
       ...(detail ? [el("small", {}, detail)] : []),
       ...(games ? [this.dress ? el("small", {}, `${games.length} games`) : this.unfold(games, at)] : []),
       ...(game?.status ? [el("small", { className: "cal-status" }, game.status)] : []),
+      ...(game?.extra ? [el("small", { className: "cal-not" }, "Not streamed")] : []),
     );
     if (game?.status) node.classList.add("off");
+    if (game?.extra) node.classList.add("extra");
     return this.dress ? this.dress(item, node) : node;
   }
 
   /** A conference's games, to unfold. */
   private unfold(games: G[], at: number | null): HTMLElement {
-    const key = `${games[0].league}|${at ?? games[0].day}`;
+    const key = `${games[0].league}|${at ?? games[0].day}|${!!games[0].extra}`;
     const list = el(
       "details",
       { open: this.unfolded.has(key) },
@@ -134,38 +140,147 @@ export class WeekView<G extends Game = Game> {
   }
 }
 
-/** The calendar on the viewer page; keeps itself up to date while it is shown. */
+/** A friend's own games: league numbers with team names; none: every game. */
+type Picks = Record<string, string[]>;
+type MyCalendar = Mine & { picks: Picks; leagues: { id: string; name: string; known_teams: string[] }[] };
+
+async function get<T>(path: string): Promise<T> {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(String(response.status));
+  return (await response.json()) as T;
+}
+
+/** The calendar on the viewer page; keeps itself up to date while it is
+ * shown. Friends with an account can make it their own. */
 export class FriendCalendar {
   private view = new WeekView();
   private problem = el("p", { className: "hint" });
-  readonly element = el("div", { className: "friend-calendar" }, this.view.element, this.problem);
+  private about = el("p", { className: "hint cal-about" });
+  private edit = button("My calendar", { hidden: true, title: "Choose what your calendar shows" });
+  readonly element = el(
+    "div",
+    { className: "friend-calendar" },
+    el("div", { className: "row cal-mine" }, this.edit, this.about),
+    this.view.element,
+    this.problem,
+  );
   private data?: CalendarData;
+  private account = "";
+  private mine?: MyCalendar;
   private loaded = 0;
 
   constructor() {
+    this.edit.addEventListener("click", () => this.mine && this.choose(this.mine));
     setInterval(() => this.tick(), 60_000);
+  }
+
+  /** Who is logged in on this page (empty: nobody, then it is Phil's calendar). */
+  setAccount(name: string) {
+    if (name === this.account) return;
+    this.account = name;
+    this.mine = undefined;
+    this.loaded = 0;
+    this.show();
+    this.tick();
   }
 
   /** Call after showing it somewhere. */
   tick() {
     if (!this.element.isConnected || document.hidden) return;
     if (Date.now() - this.loaded >= REFRESH_MS) this.load();
-    else if (this.data) this.view.show(this.data);
+    else this.show();
+  }
+
+  private show() {
+    const { data, mine } = this;
+    this.edit.hidden = !mine;
+    if (!data) return;
+    const shown = mine ? withMine(data, mine) : data;
+    this.view.show(shown);
+    const about = [
+      ...(mine && !mine.streams ? ["Phil's other streams are hidden."] : []),
+      ...(shown.games.some((g) => g.extra) ? [el("span", { className: "cal-key-extra" }, "Your games, not streamed by Phil")] : []),
+    ];
+    this.about.replaceChildren(...about.flatMap((a, i) => (i ? [" ", a] : [a])));
   }
 
   private async load() {
     this.loaded = Date.now();
+    const { account } = this;
     try {
-      const response = await fetch("/api/calendar");
-      if (!response.ok) throw new Error(String(response.status));
-      this.data = (await response.json()) as CalendarData;
+      const [data, mine] = await Promise.all([
+        get<CalendarData>("/api/calendar"),
+        // Without it, the calendar is Phil's (or what was here before).
+        account ? get<MyCalendar>("/api/calendar/mine").catch(() => this.mine) : undefined,
+      ]);
+      // Meanwhile somebody else logged in: that asks again.
+      if (account !== this.account) return;
+      this.data = data;
+      this.mine = mine;
       this.problem.textContent = "";
-      this.view.show(this.data);
+      this.show();
     } catch {
       // Again in a minute.
       this.loaded = Date.now() - REFRESH_MS + 60_000;
       if (!this.data) this.problem.textContent = "The calendar isn't available right now.";
     }
   }
+
+  private choose({ streams, picks, leagues }: MyCalendar) {
+    const phils = el("input", { type: "checkbox", checked: streams });
+    const rows = leagues.map((l) => leaguePicker(l, picks[l.id]));
+    const save = async (body: { streams: boolean; picks: Picks }) => {
+      await post("/api/calendar/mine", body);
+      await this.load();
+    };
+    dialog(
+      "My calendar",
+      [
+        el("label", { className: "cal-check" }, phils, el("strong", {}, "Phil's streams")),
+        el("p", { className: "hint" }, "Everything Phil plans to stream."),
+        el("strong", {}, "My games"),
+        el("p", { className: "hint" }, "Shown as well, in another colour if Phil doesn't stream them."),
+        ...(rows.length ? rows.map((r) => r.element) : [el("p", { className: "hint" }, "There are no leagues to pick from yet.")]),
+      ],
+      () => {
+        const chosen = rows.flatMap((r) => {
+          const teams = r.value();
+          return teams ? [[r.id, teams] as const] : [];
+        });
+        return save({ streams: phils.checked, picks: Object.fromEntries(chosen) });
+      },
+      [{ label: "Reset", act: () => save({ streams: true, picks: {} }) }],
+    );
+  }
 }
 
+/** One league under "My games": none, all, or some teams' games. */
+function leaguePicker(league: MyCalendar["leagues"][number], picked?: string[]) {
+  const teams = [...new Set([...league.known_teams, ...(picked ?? [])])].sort((a, b) => a.localeCompare(b));
+  const option = (value: string, text: string) => el("option", { value }, text);
+  const select = el(
+    "select",
+    {},
+    option("none", "None"),
+    option("all", "All games"),
+    ...(teams.length ? [option("teams", "Only some teams")] : []),
+  );
+  select.value = !picked ? "none" : picked.length ? "teams" : "all";
+  const boxes = teams.map((value) => el("input", { type: "checkbox", value, checked: !!picked?.includes(value) }));
+  const list = el("div", { className: "cal-teams" }, ...boxes.map((b) => el("label", { className: "cal-check" }, b, b.value)));
+  const update = () => (list.hidden = select.value !== "teams");
+  select.addEventListener("change", update);
+  update();
+  return {
+    id: league.id,
+    element: el("div", { className: "cal-pick-league" }, el("label", {}, el("span", {}, league.name), select), list),
+    /** undefined: none of its games; empty: all. */
+    value(): string[] | undefined {
+      if (select.value === "all") return [];
+      const some = boxes.filter((b) => b.checked).map((b) => b.value);
+      if (select.value === "none") return undefined;
+      if (!some.length) throw new Error(`Pick a team of ${league.name}, or choose None.`);
+      return some;
+    },
+  };
+}

@@ -28,6 +28,8 @@ export type Game = {
   conference?: number;
   /** Only Phil gets hidden games. */
   hidden?: number;
+  /** Only in the friend's own calendar: Phil doesn't stream it. */
+  extra?: boolean;
 };
 
 export type CalendarData<G extends Game = Game> = { entries: Entry[]; games: G[]; free_days: string[] };
@@ -41,6 +43,22 @@ export type Item<G extends Game = Game> = {
   /** A conference: games of a league that start at the same time, without those of picked teams. */
   games?: G[];
 };
+
+/** A friend's own calendar: with Phil's streams or without, and the games picked. */
+export type Mine = { streams: boolean; games: Game[] };
+
+/** Phil's calendar and the friend's own games together, each game once. */
+export function withMine(data: CalendarData, mine: Mine): CalendarData {
+  const streamed = new Map(data.games.map((g) => [g.id, g]));
+  const own = mine.games.map((g) => {
+    const stream = streamed.get(g.id);
+    // A picked team stands alone, also in a conference of Phil's.
+    return stream ? { ...stream, conference: g.conference ? stream.conference : 0 } : { ...g, extra: true };
+  });
+  if (!mine.streams) return { entries: [], games: own, free_days: [] };
+  const picked = new Set(own.map((g) => g.id));
+  return { ...data, games: [...data.games.filter((g) => !picked.has(g.id)), ...own] };
+}
 
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -129,7 +147,7 @@ export function itemsByDay<G extends Game>(data: CalendarData<G>, now: number, z
       add(day, { title: game.title, at, game });
       continue;
     }
-    const key = [game.league, at ?? day, game.status, game.hidden ?? 0].join("|");
+    const key = [game.league, at ?? day, game.status, game.hidden ?? 0, game.extra ?? false].join("|");
     const conference = conferences.get(key) ?? { title: "Conference", at, games: [], day };
     conference.games.push(game);
     conferences.set(key, conference);
