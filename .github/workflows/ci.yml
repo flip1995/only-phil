@@ -46,10 +46,11 @@ jobs:
 
       # The hosted-mode Worker as only-phil uploads it, in Miniflare (the
       # Workers runtime).
+      - name: Write the Worker for its tests
+        run: cargo test --locked write_worker -- --ignored
       - name: Worker tests
         working-directory: cloudflare/hosted
         run: |
-          cargo test --locked write_worker -- --ignored
           npm ci
           npm test
 
