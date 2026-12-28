@@ -1498,6 +1498,8 @@ a.button.help {
 .viewer.offline {
   display: grid;
   place-items: center;
+  /* Grows with the calendar, and so does its background. */
+  height: auto;
   min-height: 100vh;
 }
 .viewer.offline .toolbar {
