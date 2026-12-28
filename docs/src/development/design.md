@@ -328,6 +328,22 @@ as they would take each other's requests. In a simulation, an hour is enough for
 5 leagues in their busiest weeks even with half the limit, and just for 12 with
 the full one; leagues left over come first the next night.
 
+**What was tried** (December 2026), if the nightly update ever gets too slow or is
+cut off. Cloudflare lets a run go over 10 ms now and then; the NFL takes about
+19 ms, and no run was ever cancelled.
+
+- Only `eventsround.php` gives all games of a round (at most 50). It isn't in
+  TheSportsDB's documentation. Following the rounds from the league's next game
+  (`r`, `r + 1`, …) finds the same games with 5 to 7 requests instead of up to
+  18, but misses postponed games (they keep their old round), playoffs (the
+  numbers jump, from 18 to 160 in the NFL) and leagues without rounds. The CPU
+  time stayed the same. It would pay off with many more leagues.
+- A few requests per run, with the progress saved in D1, keeps each run at about
+  10 ms, but needs most of the 20 runs a night for 5 leagues.
+- Reading the answers with `JSON.parse` instead of in Rust didn't help.
+- TheSportsDB allows the free key 30 requests a minute, but often refuses the
+  Worker earlier, sometimes at the first one.
+
 **The PC's "Update".** The control panel can't log in to Access, so it uses
 `POST /api/calendar/run`, which the Worker answers itself. The PC first stores
 the hash of a random one-time ticket in D1 (`calendar_tickets`) and sends the
