@@ -4,7 +4,7 @@
 // The server pushes the account and the running predictions over the viewer
 // WebSocket; actions go to /api/account/… and /api/predictions/….
 
-import { dialog } from "./dialog";
+import { dialog, place } from "./dialog";
 import { post } from "./login";
 
 export type AccountView = {
@@ -325,7 +325,7 @@ export class GameUi {
         error.textContent = (err as Error).message;
       }
     });
-    document.body.append(dialog);
+    place(dialog);
     question.focus();
   }
 
@@ -427,7 +427,7 @@ export class GameUi {
         submit.disabled = false;
       }
     });
-    document.body.append(dialog);
+    place(dialog);
     try {
       const res = await fetch("/api/accounts/names");
       const { names } = (await res.json()) as { names: string[] };

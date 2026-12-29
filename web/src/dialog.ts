@@ -3,6 +3,10 @@ import { el } from "./game-lists";
 
 export const button = (label: string, props: Partial<HTMLButtonElement> = {}) => el("button", { type: "button", ...props }, label);
 
+/** Puts a dialog on the page. Not right into the body: a browser extension took
+ * them away there after a login, together with its own elements. */
+export const place = (box: HTMLElement) => document.getElementById("app")!.append(box);
+
 /** Returned by `save`: the dialog stays open. */
 export const STAY = Symbol();
 
@@ -34,12 +38,10 @@ export function dialog(title: string, fields: Node[], save: () => Promise<unknow
   cancel.addEventListener("click", () => box.close());
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    // Without a button: nobody pressed it. Password managers send forms that
-    // show up after a login.
-    if (e.submitter) run(save);
+    run(save);
   });
   box.addEventListener("close", () => box.remove());
-  document.body.append(box);
+  place(box);
   box.showModal();
   return box;
 }
