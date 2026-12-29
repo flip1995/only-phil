@@ -3,7 +3,7 @@
 // it as it is (`FriendCalendar`); calendar-admin.ts adds Phil's controls.
 import { type CalendarData, dayAt, type Game, type Item, itemsByDay, type Mine, twoWeeks, withMine } from "./calendar-days";
 import { timeText } from "./dates";
-import { button, dialog } from "./dialog";
+import { button, dialog, STAY } from "./dialog";
 import { el } from "./game-lists";
 import { post } from "./login";
 
@@ -186,13 +186,16 @@ export class FriendCalendar {
       return;
     }
     this.problem.textContent = "";
-    const address = el("input", { type: "text", readOnly: true, value: location.origin + link.path });
+    const address = el("input", { type: "text", readOnly: true, autocomplete: "off", value: location.origin + link.path });
+    const copied = el("p", { className: "hint" });
+    copied.setAttribute("role", "status");
     address.addEventListener("focus", () => address.select());
     dialog(
       "Calendar app",
       [
         el("p", {}, "Add this address in your calendar app, as a calendar from a URL (a subscription). It then keeps itself up to date."),
         address,
+        copied,
         el(
           "p",
           { className: "hint" },
@@ -205,9 +208,11 @@ export class FriendCalendar {
       async () => {
         address.select();
         await navigator.clipboard.writeText(address.value);
+        copied.textContent = "✓ Copied";
+        return STAY;
       },
       [],
-      "Copy",
+      { save: "Copy", cancel: "Close" },
     );
   }
 

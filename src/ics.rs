@@ -17,6 +17,8 @@ use crate::push::phils_zone;
 use crate::push::reminders::{Item, Wants, soon};
 use crate::sql;
 
+/// What calendar apps call it; with the friend's name if it is their own.
+const NAME: &str = "Phil's streams";
 /// Nobody knows when streams end. The pages, too, count them as over then.
 const LENGTH: &str = "PT3H";
 /// Longest line, in bytes without its end (RFC 5545).
@@ -25,17 +27,22 @@ const LINE: usize = 75;
 /// The path of the link for the account `name_key` ("": without an account),
 /// made when it is first asked for.
 pub async fn link(db: &Db, name_key: &str) -> Result<Value, DbError> {
-    let rows = db
-        .query(vec![
-            sql!(
-                "INSERT INTO calendar_links (name_key, token) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
-                name_key,
-                random_token()
-            ),
-            sql!("SELECT token FROM calendar_links WHERE name_key = ?1", name_key),
-        ])
-        .await?;
-    let token = rows[1].first().map(|r| text(r, "token"));
+    let find = || {
+        sql!(
+            "SELECT token FROM calendar_links WHERE name_key = ?1",
+            name_key
+        )
+    };
+    let mut found = db.rows(find()).await?;
+    if found.is_empty() {
+        let add = sql!(
+            "INSERT INTO calendar_links (name_key, token) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+            name_key,
+            random_token()
+        );
+        found = db.query(vec![add, find()]).await?.remove(1);
+    }
+    let token = found.first().map(|r| text(r, "token"));
     Ok(json!({
         "path": format!("/calendar/{}.ics", token.unwrap_or_default()),
         "own": !name_key.is_empty(),
@@ -52,8 +59,10 @@ pub async fn file(db: &Db, name: &str, zone: Option<TimeZone>) -> Result<Option<
     let (from, to) = calendar::window(now);
     let mut stmts = vec![
         sql!(
-            "SELECT COALESCE(c.streams, 1) AS streams, COALESCE(c.games, '{}') AS games \
-             FROM calendar_links l LEFT JOIN calendar_choices c ON c.name_key = l.name_key \
+            "SELECT COALESCE(c.streams, 1) AS streams, COALESCE(c.games, '{}') AS games, \
+               a.username FROM calendar_links l \
+             LEFT JOIN calendar_choices c ON c.name_key = l.name_key \
+             LEFT JOIN accounts a ON a.name_key = l.name_key \
              WHERE l.token = ?1",
             token
         ),
@@ -84,10 +93,14 @@ pub async fn file(db: &Db, name: &str, zone: Option<TimeZone>) -> Result<Option<
     }
     let free = calendar::days(free);
     let items = soon(&read(entries), &read(games), &free, from, to, &zone, &wants);
-    Ok(Some(write(&items, now)))
+    let name = match text(choices, "username") {
+        user if user.is_empty() => NAME.to_owned(),
+        user => format!("{NAME} ({user})"),
+    };
+    Ok(Some(write(&name, &items, now)))
 }
 
-fn write(items: &[Item], now: u64) -> String {
+fn write(name: &str, items: &[Item], now: u64) -> String {
     let time = |unix: u64| {
         let time = Timestamp::from_second(unix as i64).unwrap_or_default();
         time.strftime("%Y%m%dT%H%M%SZ").to_string()
@@ -110,7 +123,7 @@ fn write(items: &[Item], now: u64) -> String {
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
         "PRODID:-//only-phil//calendar//EN",
-        "X-WR-CALNAME:Phil's streams",
+        &format!("X-WR-CALNAME:{}", escaped(name)),
         "REFRESH-INTERVAL;VALUE=DURATION:PT1H",
         "X-PUBLISHED-TTL:PT1H",
     ] {
@@ -155,7 +168,7 @@ mod tests {
             title: "Ä, B; C\\D\nX".into(),
             detail: "ü".repeat(60),
         };
-        let file = write(&[item], 1_798_700_000);
+        let file = write(NAME, &[item], 1_798_700_000);
         assert!(file.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"));
         assert!(file.ends_with("END:VEVENT\r\nEND:VCALENDAR\r\n"));
         assert!(file.contains("\r\nDTSTART:20261231T233000Z\r\nDURATION:PT3H\r\n"));
@@ -202,7 +215,12 @@ mod tests {
         let own = path("max").await;
         assert_ne!(own, shared);
         let everybody = read(&shared).await.unwrap();
-        assert_eq!(read(&own).await.unwrap(), everybody, "nothing changed yet");
+        let named = everybody.replace(
+            "X-WR-CALNAME:Phil's streams\r\n",
+            "X-WR-CALNAME:Phil's streams (Max)\r\n",
+        );
+        assert_ne!(named, everybody);
+        assert_eq!(read(&own).await.unwrap(), named, "nothing else differs yet");
         assert_eq!(everybody.matches("SUMMARY:Movie\r\n").count(), 25);
         assert!(everybody.contains("DESCRIPTION:Fun\r\n"));
         assert!(!everybody.contains("Red vs Blue"), "not streamed");
