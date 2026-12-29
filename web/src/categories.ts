@@ -60,7 +60,7 @@ export function categoryCombo(input: HTMLInputElement, categories: Categories, o
     list.replaceChildren(
       ...(items.length
         ? items
-        : [el("li", { className: "combo-empty" }, known.length ? "New category." : "No categories yet: type one.")]),
+        : [el("li", { className: "combo-empty" }, text ? "New category." : "No categories yet: type one.")]),
     );
     list.hidden = false;
     highlight(-1);

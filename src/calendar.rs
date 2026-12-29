@@ -505,15 +505,17 @@ async fn categories(db: &Db) -> Result<Value, DbError> {
         .into_iter()
         .map(|(_, name)| name)
         .chain(leagues.clone())
-        .chain(own)
+        .chain(own.clone())
     {
         if !name.is_empty() && !list.iter().any(|n| same(n, &name)) {
             list.push(name);
         }
     }
-    let list = list
-        .iter()
-        .map(|name| json!({ "name": name, "own": !leagues.iter().any(|l| same(l, name)) }));
+    // One taken off the list still shows while an entry has it.
+    let list = list.iter().map(|name| {
+        let is_in = |names: &[String]| names.iter().any(|n| same(n, name));
+        json!({ "name": name, "own": is_in(&own) && !is_in(&leagues) })
+    });
     Ok(list.collect())
 }
 
@@ -1015,16 +1017,21 @@ mod tests {
         assert_eq!(listed(&db).await, [league.clone(), movie.clone()]);
 
         // An entry's new category is on the list, first while it is on.
-        let today = day_before(unix_now(), 0);
-        let quiz = json!({ "title": "Q", "category": "Quiz", "day": today, "time": "00:00", "zone": "UTC", "repeat": "daily" });
+        let now = unix_now();
+        let time = format!("{:02}:{:02}", now / 3600 % 24, now / 60 % 60);
+        let quiz = json!({
+            "title": "Q", "category": "Quiz", "day": day_before(now, 1), "time": time,
+            "zone": "UTC", "repeat": "daily",
+        });
         add_entry(&db, entry(quiz)).await.unwrap();
-        let list = listed(&db).await;
-        assert_eq!(list.len(), 3);
-        assert!(list.contains(&("Quiz".into(), true)));
+        let quiz = |own| ("Quiz".to_owned(), own);
+        let all = [quiz(true), league.clone(), movie];
+        assert_eq!(listed(&db).await, all);
 
-        // Off the list; the entry keeps it.
+        // Off the list; the entry keeps it, and shows it while it is on.
         forget_category(&db, "Movie night").await.unwrap();
-        assert!(!listed(&db).await.contains(&movie));
+        forget_category(&db, "Quiz").await.unwrap();
+        assert_eq!(listed(&db).await, [quiz(false), league]);
         assert_eq!(
             for_friends(&db).await.unwrap()["entries"][0]["category"],
             "Quiz"
