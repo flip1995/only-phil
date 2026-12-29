@@ -66,10 +66,10 @@ still collect points.
 
 ## Ranking
 
-**Ranking** in the Account menu shows this month's top five and your own place,
-and who won last month. It counts the ★ from watching and predictions: lost bets
-too, but no gifts. Only friends with an account see it. Don't want to be in it?
-Untick **Show me in the ranking**.
+Logged in to your account, you see a list button at the top, next to the bell. It
+shows this month's top five and your own place, and who won last month. It counts
+the ★ from watching and predictions: lost bets too, but no gifts. Don't want to
+be in it? Untick **Show me in the ranking**.
 
 ## Gifts
 

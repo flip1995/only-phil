@@ -36,7 +36,7 @@ function keyBytes(key: string): Uint8Array<ArrayBuffer> {
 }
 
 export class Notifications {
-  readonly menu = el("details", { className: "menu bell-menu", hidden: true });
+  readonly menu = el("details", { className: "menu icon-menu bell-menu", hidden: true });
   private body = el("div", { className: "menu-body account-body" });
   private account = "";
   private info?: Info;

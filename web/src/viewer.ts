@@ -13,6 +13,7 @@ import "./generated/dockview.css";
 import { FriendCalendar } from "./calendar";
 import { helpButton } from "./docs";
 import { Notifications } from "./notifications";
+import { RankingMenu } from "./ranking";
 import { GameUi, placeMenu, type AccountView, type PredictionView } from "./game";
 import { showLogin as loginForm, showPasswordLink } from "./login";
 import { Stats } from "./stats";
@@ -91,6 +92,7 @@ async function main() {
  * the PC is back (then the page reloads into the normal viewer). */
 class OfflineView {
   game = new GameUi(true);
+  private ranking = new RankingMenu();
   private bell = new Notifications();
   private calendar = new FriendCalendar();
   private timer?: number;
@@ -113,10 +115,12 @@ class OfflineView {
       el("img", { className: "brand", src: "/wordmark.svg", alt: "OnlyPhil" }),
       this.game.menu,
       ...wrapped,
+      this.ranking.menu,
       this.bell.menu,
       helpButton(),
     );
     this.game.onAccount = (name) => {
+      this.ranking.setAccount(name);
       this.bell.setAccount(name);
       this.calendar.setAccount(name);
     };
@@ -244,6 +248,7 @@ class Viewer {
   /** Account, points and predictions. */
   game = new GameUi();
   /** Turning notifications on and off. */
+  ranking = new RankingMenu();
   bell = new Notifications();
   /** In the empty dock, or beside the streams when opened from the bar. */
   calendar = new FriendCalendar();
@@ -302,11 +307,13 @@ class Viewer {
       this.game.menu,
       statsButton,
       ...wrapped,
+      this.ranking.menu,
       this.bell.menu,
       helpButton(),
       fullscreen,
     );
     this.game.onAccount = (name) => {
+      this.ranking.setAccount(name);
       this.bell.setAccount(name);
       this.calendar.setAccount(name);
     };

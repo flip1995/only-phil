@@ -15,8 +15,8 @@ time).
 
 ## Ranking
 
-Friends with an account see a monthly ranking in their Account menu: the top
-five, their own place, and who won last month. Points from watching and
+Friends with an account see a list button next to the bell, with the monthly
+ranking: the top five, their own place, and who won last month. Points from watching and
 predictions count, gifts and what you **Give** don't. A refunded prediction no
 longer counts. Everybody can take themselves out of it.
 
