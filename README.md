@@ -97,8 +97,9 @@ colour and say "Not streamed". **Reset** brings Phil's calendar back.
 **Calendar app** gives you an address for Google Calendar, Apple Calendar,
 Outlook and others: add it there as a calendar from a URL, and it keeps itself up
 to date (how often is up to the app; with Google it can take a day). Games show up
-once their time is known. If you changed **My calendar**, the address is for your
-own one. Anyone who has an address can see that calendar.
+once their time is known. If you changed **My calendar**, you get an address
+of your own, which stays the same and follows your later changes. Anyone who has an
+address can see that calendar.
 
 ## Notifications
 

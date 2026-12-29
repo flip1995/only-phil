@@ -23,12 +23,14 @@ const LENGTH: &str = "PT3H";
 const LINE: usize = 75;
 
 /// The path of the link for `name_key`'s calendar ("": nobody is logged in),
-/// made when it is first asked for.
+/// made when it is first asked for. A friend who got an own one keeps it, also
+/// after going back to Phil's calendar.
 pub async fn link(db: &Db, name_key: &str) -> Result<Value, DbError> {
     let own = db
         .rows(sql!(
             "SELECT name_key FROM calendar_choices \
-             WHERE name_key = ?1 AND (streams = 0 OR games <> '{}')",
+             WHERE name_key = ?1 AND (streams = 0 OR games <> '{}') \
+             UNION SELECT name_key FROM calendar_links WHERE name_key = ?1 AND ?1 <> ''",
             name_key
         ))
         .await?;
@@ -228,6 +230,13 @@ mod tests {
         );
         assert!(!max.contains("Movie"));
         assert_eq!(path("").await, shared);
+
+        // Changes show at the same address, also going back to Phil's.
+        let reset = serde_json::from_value(json!({ "streams": true, "picks": {} })).unwrap();
+        calendar::set_mine(&db, "max", &reset).await.unwrap();
+        assert_eq!(path("max").await, own);
+        let events = |file: &str| file.matches("SUMMARY:Movie\r\n").count();
+        assert_eq!(events(&read(&own).await.unwrap()), 24);
 
         assert_eq!(read("/calendar/.ics").await, None);
         assert_eq!(read("/calendar/nope.ics").await, None);
