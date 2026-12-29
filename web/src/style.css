@@ -77,6 +77,11 @@ select {
   padding: 8px 10px;
 }
 
+.cal-check:has(input:disabled) {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
 input:disabled,
 select:disabled {
   opacity: 0.5;

@@ -1008,9 +1008,6 @@ test("calendar: leagues, entries and free days", async () => {
     const seen = (await friend.call("/api/calendar")).json;
     assert.deepEqual(Object.keys(seen).sort(), ["entries", "free_days", "games"]);
     assert.equal(seen.entries[0].title, "Quiz");
-    await cal(`/entries/${saved.id}`, { ...entry, title: "Quiz", hidden: true });
-    assert.deepEqual((await friend.call("/api/calendar")).json.entries, []);
-    assert.equal((await cal("")).json.entries[0].hidden, 1);
     assert.deepEqual(seen.free_days, [today, "2099-12-31"]);
     await cal("/free-days", { days: [today], free: false });
     assert.deepEqual((await friend.call("/api/calendar")).json.free_days, ["2099-12-31"]);

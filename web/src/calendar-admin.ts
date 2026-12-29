@@ -179,7 +179,7 @@ export class CalendarSection {
     const { entry, games } = item;
     const game = item.game ?? games?.[0];
     const open = el("button", { type: "button", className: `${node.className} cal-open` }, ...node.childNodes);
-    if (game?.hidden || entry?.hidden) {
+    if (game?.hidden) {
       open.classList.add("off");
       open.append(el("small", { className: "cal-status" }, "hidden"));
     } else if (games ? games.some(edited) : game && edited(game)) {
@@ -207,7 +207,6 @@ export class CalendarSection {
               repeats[e.repeat],
               e.until && `until ${longDay(e.until)}`,
               e.zone !== localZone() && e.zone,
-              e.hidden && "hidden",
             ]
               .filter(Boolean)
               .join(" · "),
@@ -219,22 +218,23 @@ export class CalendarSection {
     this.entries.replaceChildren(...(rows.length ? [el("h3", {}, "Your entries"), ...rows] : []));
   }
 
-  /** One dialog for own entries and found games; `fixed`: a game's category and repeat. */
+  /** One dialog for own entries and found games. `found`: a game, whose category
+   * and repeat can't be changed; only games can be hidden. */
   private edit(
     heading: string,
     hint: string,
     values: { title: string; day: string; time: string; category: string; repeat: Entry["repeat"]; until: string; hidden: boolean },
-    fixed: boolean,
+    found: boolean,
     save: (values: { title: string; day: string; time: string; category: string; repeat: string; until: string; hidden: boolean }) => Promise<unknown>,
     more: { label?: string; act: () => Promise<unknown> }[],
   ) {
-    const title = el("input", { type: "text", required: !fixed, maxLength: 80, value: values.title, placeholder: "e.g. Movie night" });
+    const title = el("input", { type: "text", required: !found, maxLength: 80, value: values.title, placeholder: "e.g. Movie night" });
     const day = dateField(values.day, true);
-    const time = timeField(values.time, !fixed);
-    const category = el("input", { type: "text", maxLength: 60, value: values.category, placeholder: "optional, e.g. NFL", disabled: fixed });
+    const time = timeField(values.time, !found);
+    const category = el("input", { type: "text", maxLength: 60, value: values.category, placeholder: "optional, e.g. NFL", disabled: found });
     const repeat = el(
       "select",
-      { disabled: fixed },
+      { disabled: found },
       ...([["", "Never"], ["daily", "Every day"], ["weekly", "Every week"]] as const).map(([value, label]) =>
         el("option", { value, selected: value === values.repeat }, label),
       ),
@@ -248,14 +248,14 @@ export class CalendarSection {
     };
     repeat.addEventListener("change", showUntil);
     showUntil();
-    const hidden = el("input", { type: "checkbox", checked: values.hidden });
+    const hidden = el("input", { type: "checkbox", checked: values.hidden, disabled: !found });
     dialog(
       heading,
       [
         ...(hint ? [el("p", { className: "hint" }, hint)] : []),
         field("Title", title),
         el("div", { className: "row" }, field("Day", day.element), field("Time", time.element)),
-        field("Category", fixed ? category : categoryCombo(category, this.categories)),
+        field("Category", found ? category : categoryCombo(category, this.categories)),
         el("div", { className: "row" }, field("Repeat", repeat), untilField),
         el("label", { className: "cal-check" }, hidden, "Hide it from the calendar"),
       ],
@@ -280,9 +280,9 @@ export class CalendarSection {
     this.edit(
       entry ? "Change entry" : "New entry",
       zone === localZone() ? "" : `Day and time are in the time zone ${zone}.`,
-      { title, day, time, category, repeat, until, hidden: !!entry?.hidden },
+      { title, day, time, category, repeat, until, hidden: false },
       false,
-      (values) => this.change("POST", path, { ...values, zone }),
+      ({ hidden: _, ...values }) => this.change("POST", path, { ...values, zone }),
       entry ? [{ act: () => this.change("DELETE", path) }] : [],
     );
   }

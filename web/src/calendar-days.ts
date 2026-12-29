@@ -14,8 +14,6 @@ export type Entry = {
   repeat: "" | "daily" | "weekly";
   /** Last day of a repeat; "": no end. */
   until: string;
-  /** Only Phil gets hidden entries. */
-  hidden?: number;
 };
 
 export type Game = {

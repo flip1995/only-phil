@@ -4,7 +4,7 @@ Under **Calendar** in the control panel (and on the
 [admin page](../options/admin.md)) you plan what your friends see:
 
 - **+ Entry** adds your own: title, category, day, time, and if you like
-  every day or every week. Click an entry to change, hide or delete it.
+  every day or every week. Click an entry to change or delete it.
 - **Stream-free days:** click a day, or drag over several (on a phone: tap the
   first, then the last). The calendar marks these days as stream-free; games
   and entries still show.

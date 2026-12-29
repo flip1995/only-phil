@@ -266,8 +266,7 @@ lines, as Wrapped can be off. `src/game/ranking.rs` counts and shows it.
 
 What Phil streams this week and next week. The tables (`002_calendar.sql`) hold
 his own entries, stream-free days, leagues, the games found in them, and his
-changes to games in a table of their own, so an update never touches them; his own hidden
-entries are listed in `calendar_hidden`. The
+changes to games in a table of their own, so an update never touches them. The
 view `calendar_shown` joins these and filters by team, so the code
 only selects from it. The control panel (`/api/calendar…`) and the admin page
 (`/admin/api/calendar…`) offer the same requests; friends get

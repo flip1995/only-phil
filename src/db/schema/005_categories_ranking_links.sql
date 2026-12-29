@@ -11,11 +11,6 @@ SELECT MIN(trim(substr(note, 1, 60))) FROM calendar_entries
 WHERE trim(note) <> '' AND lower(trim(note)) NOT IN (SELECT lower(name) FROM calendar_leagues)
 GROUP BY lower(trim(substr(note, 1, 60)));
 
--- Own entries only Phil sees (hidden games are in calendar_edits).
-CREATE TABLE IF NOT EXISTS calendar_hidden (
-  entry_id TEXT PRIMARY KEY
-);
-
 -- Points from watching and predictions, in Phil's months.
 CREATE TABLE IF NOT EXISTS monthly_points (
   month TEXT NOT NULL,                  -- YYYY-MM
