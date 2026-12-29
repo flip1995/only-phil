@@ -46,9 +46,8 @@ pub fn count(at: u64, minutes: i64, points: &[(String, i64)]) -> Vec<Stmt> {
         .collect()
 }
 
-/// This month's best and last month's winners, for the friend `me`, who is
-/// always in it (`gap`: with others left out before).
-/// Friends who hide themselves aren't in it.
+/// This month's best, the friend `me` (`gap`: others before are left out) and
+/// last month's winners. Friends who hide themselves aren't in it.
 pub async fn show(db: &Db, me: &str, now: u64, minutes: i64) -> Result<Value, DbError> {
     let (month, last) = months(now, minutes);
     let rows = db
@@ -138,10 +137,9 @@ mod tests {
 
     #[test]
     fn months_are_phils() {
-        let both = |now, minutes| months(now, minutes);
         // 2026-12-31 23:30 UTC.
         let now = 1_798_759_800;
-        assert_eq!(both(now, 0), ("2026-12".into(), "2026-11".into()));
-        assert_eq!(both(now, 60), ("2027-01".into(), "2026-12".into()));
+        assert_eq!(months(now, 0), ("2026-12".into(), "2026-11".into()));
+        assert_eq!(months(now, 60), ("2027-01".into(), "2026-12".into()));
     }
 }

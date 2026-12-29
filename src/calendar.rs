@@ -393,9 +393,9 @@ pub async fn set_mine(db: &Db, name_key: &str, mine: &Mine) -> Result<(), String
     db.query(stmts).await.map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// For the reminders ([`crate::push`]) and calendar apps ([`crate::ics`]): Phil's own entries, the games that
-/// start after `from` and until `to` (Unix seconds), streamed or not, and the
-/// stream-free days ([`days`]).
+/// For the reminders ([`crate::push`]) and calendar apps ([`crate::ics`]):
+/// Phil's own entries, the games that start after `from` and until `to` (Unix
+/// seconds), streamed or not, and the stream-free days ([`days`]).
 pub fn starting(from: u64, to: u64) -> Vec<Stmt> {
     vec![
         sql!(ENTRIES),

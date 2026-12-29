@@ -491,7 +491,7 @@ function askStreamName(sourceTitle: string): Promise<string | null> {
     });
     document.body.append(dialog);
     input.focus();
-    // Show the earlier names right away (also if the focus event didn't fire).
+    // Show the categories right away (also if the focus event didn't fire).
     input.dispatchEvent(new Event("focus"));
   });
 }

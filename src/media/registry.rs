@@ -452,7 +452,8 @@ impl Registry {
     }
 
     /// Names a stream for the viewers (their tab title; the second "NFL" is
-    /// "NFL 2" there). An empty name goes back to the source's title. Returns the title viewers now see.
+    /// "NFL 2" there). An empty name goes back to the source's title. Returns
+    /// the title viewers now see.
     pub fn rename(&self, id: StreamId, name: &str) -> Option<String> {
         let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
         let mut inner = self.inner.lock().unwrap();
