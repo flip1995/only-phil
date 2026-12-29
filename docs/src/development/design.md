@@ -306,7 +306,7 @@ written only when Phil presses **Update teams**.
 **Calendar apps.** `/calendar/<token>.ics` (`src/ics.rs`, from the PC or the
 Worker) needs no login, as calendar apps have none: the token is the secret, kept
 readable in `calendar_links` because the page shows it again. The row with the
-empty name is the link everybody shares. The events are what `reminders::soon`
+empty name is the link for everybody without an account. The events are what `reminders::soon`
 finds for the two weeks, so conferences, stream-free days and picked games are
 the same as for reminders; games without a time are left out. Repeats are written
 out as single events, which needs no time zone rules in the file.

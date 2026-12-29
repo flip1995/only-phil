@@ -1,6 +1,6 @@
 //! Links for calendar apps (`/calendar/<token>.ics`), from the PC and the
-//! Worker. They work without a login: the token is the secret. Everybody
-//! shares one link, except friends with an own calendar.
+//! Worker. They work without a login: the token is the secret. Every account
+//! has its own link, which follows My calendar; everybody else shares one.
 //!
 //! What's in it is what reminders would be sent for
 //! ([`crate::push::reminders`]), in this week and the next.
@@ -22,33 +22,23 @@ const LENGTH: &str = "PT3H";
 /// Longest line, in bytes without its end (RFC 5545).
 const LINE: usize = 75;
 
-/// The path of the link for `name_key`'s calendar ("": nobody is logged in),
-/// made when it is first asked for. A friend who got an own one keeps it, also
-/// after going back to Phil's calendar.
+/// The path of the link for the account `name_key` ("": without an account),
+/// made when it is first asked for.
 pub async fn link(db: &Db, name_key: &str) -> Result<Value, DbError> {
-    let own = db
-        .rows(sql!(
-            "SELECT name_key FROM calendar_choices \
-             WHERE name_key = ?1 AND (streams = 0 OR games <> '{}') \
-             UNION SELECT name_key FROM calendar_links WHERE name_key = ?1 AND ?1 <> ''",
-            name_key
-        ))
-        .await?;
-    let key = if own.is_empty() { "" } else { name_key };
     let rows = db
         .query(vec![
             sql!(
                 "INSERT INTO calendar_links (name_key, token) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
-                key,
+                name_key,
                 random_token()
             ),
-            sql!("SELECT token FROM calendar_links WHERE name_key = ?1", key),
+            sql!("SELECT token FROM calendar_links WHERE name_key = ?1", name_key),
         ])
         .await?;
     let token = rows[1].first().map(|r| text(r, "token"));
     Ok(json!({
         "path": format!("/calendar/{}.ics", token.unwrap_or_default()),
-        "own": !key.is_empty(),
+        "own": !name_key.is_empty(),
     }))
 }
 
@@ -176,7 +166,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn one_link_for_everybody_own_ones_for_own_calendars() {
+    async fn accounts_have_their_own_link() {
         let db = Db::memory();
         crate::db::schema::migrate(&db).await.unwrap();
         let path = async |name: &str| {
@@ -208,9 +198,11 @@ mod tests {
         calendar::add_entry(&db, entry).await.unwrap();
 
         let shared = path("").await;
-        assert_eq!(path("max").await, shared);
         assert_eq!(path("").await, shared);
+        let own = path("max").await;
+        assert_ne!(own, shared);
         let everybody = read(&shared).await.unwrap();
+        assert_eq!(read(&own).await.unwrap(), everybody, "nothing changed yet");
         assert_eq!(everybody.matches("SUMMARY:Movie\r\n").count(), 25);
         assert!(everybody.contains("DESCRIPTION:Fun\r\n"));
         assert!(!everybody.contains("Red vs Blue"), "not streamed");
@@ -222,8 +214,7 @@ mod tests {
         let mine = json!({ "streams": false, "picks": { "1": ["Blue"] } });
         let mine = serde_json::from_value(mine).unwrap();
         calendar::set_mine(&db, "max", &mine).await.unwrap();
-        let own = path("max").await;
-        assert_ne!(own, shared);
+        assert_eq!(path("max").await, own);
         let max = read(&own).await.unwrap();
         assert!(
             max.contains("SUMMARY:Red vs Blue\r\nDESCRIPTION:League\\, not streamed by Phil\r\n")

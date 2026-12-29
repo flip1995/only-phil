@@ -198,7 +198,7 @@ export class FriendCalendar {
           { className: "hint" },
           link.own
             ? "This address is yours: it follows what you choose under My calendar and stays the same. Anyone who has it can see your calendar."
-            : "This is Phil's calendar. Anyone with the address can see it. If you change My calendar later, you get an address of your own to add here.",
+            : "This is Phil's calendar. Anyone who has the address can see it. Logged in to an account, you get an address of your own that follows My calendar.",
         ),
         el("p", { className: "hint" }, "Your app decides how often it looks for changes; with Google that can take a day."),
       ],

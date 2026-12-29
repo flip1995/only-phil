@@ -42,9 +42,8 @@ teams** once for each league.
 ## Calendar apps
 
 **Calendar app** on the viewer page gives your friends an address (`.ics`) for
-their calendar app. Everybody shares one, except friends who changed **My
-calendar**: they get one of their own, which they keep and which follows their
-changes. The addresses work without a login, also with your PC off if you use
+their calendar app. Every account has its own, which follows **My
+calendar**; friends without an account share one. The addresses work without a login, also with your PC off if you use
 [hosting](../setup/hosting.md), and a new viewer password doesn't change them.
 What you stream isn't in them on stream-free days.
 

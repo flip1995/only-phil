@@ -1154,7 +1154,10 @@ test("calendar: links for calendar apps, without a login", async () => {
     assert.match(guest.path, /^\/calendar\/[0-9a-f]{64}\.ics$/);
     assert.equal(guest.own, false);
     const b = await friend(mf, "Max");
-    assert.deepEqual((await b.call(link)).json, guest, "one for everybody");
+    const own = (await b.call(link)).json;
+    assert.equal(own.own, true);
+    assert.notEqual(own.path, guest.path);
+    assert.deepEqual((await (await loggedIn(mf)).call(link)).json, guest, "one for everybody without an account");
 
     const read = async (path) => {
       const r = await mf.dispatchFetch(SITE + path);
@@ -1164,9 +1167,9 @@ test("calendar: links for calendar apps, without a login", async () => {
     const all = await read(guest.path);
     assert.equal(all.length, 2);
     assert.equal(all[0], "Some League conference");
+    assert.deepEqual(await read(own.path), all);
     await b.call("/api/calendar/mine", { streams: false, picks: { 77: ["Home 1"] } });
-    const own = (await b.call(link)).json;
-    assert.equal(own.own, true);
+    assert.deepEqual((await b.call(link)).json, own, "stays");
     assert.equal((await read(own.path)).length, 1);
     assert.deepEqual(await read(guest.path), all);
     for (const bad of ["/calendar/", "/calendar/x.ics", guest.path.replace(".ics", "")]) {
