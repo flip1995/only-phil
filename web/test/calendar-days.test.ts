@@ -8,7 +8,7 @@ const at = (iso: string) => Date.parse(iso);
 const entry = (more: Partial<Entry>): Entry => ({
   id: "e",
   title: "Movie",
-  note: "",
+  category: "",
   day: "2027-03-22",
   time: "20:00",
   zone: BERLIN,

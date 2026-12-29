@@ -5,7 +5,8 @@
 export type Entry = {
   id: string;
   title: string;
-  note: string;
+  /** A league's name, or one of Phil's own; "": none. */
+  category: string;
   /** First (or only) day, YYYY-MM-DD. */
   day: string;
   time: string;

@@ -58,6 +58,9 @@ pub async fn for_phil(
     let body = request.json();
     let answer = match (request.method.as_str(), path) {
         ("GET", []) => shown(calendar::for_phil(db).await),
+        ("POST", ["categories", "forget"]) => {
+            done(calendar::forget_category(db, &typed(&body, "name")).await)
+        }
         ("POST", ["entries"]) => done(calendar::add_entry(db, sent!()).await),
         ("POST", ["entries", id]) => done(calendar::change_entry(db, id, sent!()).await),
         ("DELETE", ["entries", id]) => done(calendar::delete_entry(db, id).await),

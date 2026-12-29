@@ -3,6 +3,7 @@
 // days and the leagues whose games are looked up.
 import { dayText, WeekView } from "./calendar";
 import { addDays, type CalendarData, dayAt, daysBetween, type Entry, type Game, type Item, localZone, mondayOf } from "./calendar-days";
+import { type Categories, type Category, categoryCombo } from "./categories";
 import { dateText, parseDate, parseTime, timeText } from "./dates";
 import { button, dialog, field } from "./dialog";
 import { el, when } from "./game-lists";
@@ -30,7 +31,7 @@ type League = {
   /** Why the last one failed. */
   error: string;
 };
-type Data = CalendarData<FoundGame> & { hosted: boolean; own_key: boolean; leagues: League[] };
+type Data = CalendarData<FoundGame> & { hosted: boolean; own_key: boolean; leagues: League[]; categories: Category[] };
 
 class ApiError extends Error {
   constructor(
@@ -95,6 +96,12 @@ export class CalendarSection {
   private entries = el("div", { className: "cal-list" });
   private free = new FreeDays((days, free) => this.change("POST", "/free-days", { days, free }));
   private leagues = el("div");
+
+  /** For the fields that ask for one, also the streams'. */
+  readonly categories: Categories = {
+    list: () => this.data?.categories ?? [],
+    forget: (name) => this.change("POST", "/categories/forget", { name }),
+  };
 
   /** `root`: where the API is. */
   constructor(private root: string) {
@@ -215,7 +222,7 @@ export class CalendarSection {
     const title = el("input", { type: "text", required: true, maxLength: 80, value: entry?.title ?? "", placeholder: "e.g. Movie night" });
     const day = dateField(entry?.day ?? dayAt(Date.now()), true);
     const time = timeField(entry?.time ?? "20:00", true);
-    const note = el("input", { type: "text", maxLength: 200, value: entry?.note ?? "", placeholder: "optional" });
+    const category = el("input", { type: "text", maxLength: 60, value: entry?.category ?? "", placeholder: "optional, e.g. NFL" });
     const repeat = el(
       "select",
       {},
@@ -240,13 +247,13 @@ export class CalendarSection {
         field("Title", title),
         el("div", { className: "row" }, field("Day", day.element), field("Time", time.element)),
         ...(zone === localZone() ? [] : [el("p", { className: "hint" }, `Day and time are in the time zone ${zone}.`)]),
-        field("Note", note),
+        field("Category", categoryCombo(category, this.categories)),
         el("div", { className: "row" }, field("Repeat", repeat), untilField),
       ],
       () =>
         this.change("POST", path, {
           title: title.value,
-          note: note.value,
+          category: category.value,
           day: day.value(),
           time: time.value(),
           zone,
@@ -315,6 +322,7 @@ export class CalendarSection {
       [
         el("p", { className: "hint" }, `${g.league} · found for ${found}${g.status ? ` · ${g.status}` : ""}`),
         field("Another title", title),
+        field("Category", el("input", { type: "text", value: g.league, disabled: true, title: "The league: it can't be changed" })),
         el("div", { className: "row" }, field("Day", day.element), field("Time (empty: as found)", time.element)),
         el("label", { className: "cal-check" }, hidden, "Hide it from the calendar"),
       ],

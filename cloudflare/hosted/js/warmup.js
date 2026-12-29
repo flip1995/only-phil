@@ -12,7 +12,7 @@ const KEYS = { value: '{"private":"","public":""}' };
 const SITE = Object.entries({ active: "1", zone: "Europe/Berlin", tz: "60" }).map(([key, value]) => ({ key, value }));
 const DEVICE = { endpoint: "https://fcm.googleapis.com/x", p256dh: "", auth: "", reminded: -1, reminders: 1, muted: "[]", mine: 1, mine_muted: "[]", games: '{"1":["A"]}' };
 const GAME = { id: "1", league_id: "1", league: "L", title: "A vs B", home: "A", away: "B", start: now + 600, day: "", status: "", streamed: 1, conference: 0 };
-const ENTRY = { id: "1", title: "E", note: "", day: "2026-01-01", time: "20:00", zone: "Europe/Berlin", repeat: "daily", until: "" };
+const ENTRY = { id: "1", title: "E", category: "", day: "2026-01-01", time: "20:00", zone: "Europe/Berlin", repeat: "daily", until: "" };
 const LEAGUE = { id: "1", name: "L", known_teams: '["A"]' };
 const CHOICES = { streams: 1, games: '{"1":["A"]}', live: 1, reminders: 1, remind: 1, muted: "[]" };
 /** A friend who is logged in. */

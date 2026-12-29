@@ -271,6 +271,14 @@ stored as local day and time plus IANA time zone, so a weekly entry keeps its
 time when clocks change. Stream-free days are plain dates; they only mark
 the day, its games and entries still show.
 
+**Categories.** One list for streams and own entries (`calendar::categories`):
+the leagues' names plus Phil's own in `calendar_categories`
+(`005_categories_ranking_links.sql`). An entry keeps its category as text in its
+`note` column, a stream as its name, so taking one off the list changes nothing
+else. A name that differs only in case becomes the known spelling, so Wrapped
+adds it up. Two streams with one category get a number in the title viewers
+see, but not in Wrapped.
+
 Calendar changes on the PC go to the database at once instead of into the
 queue, so the page shows what is really stored. Hosted, the PC keeps the
 friends' calendar for a minute, or until it or the Worker changed something.

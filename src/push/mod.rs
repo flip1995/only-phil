@@ -13,7 +13,7 @@ pub mod crypto;
 #[cfg(not(target_arch = "wasm32"))]
 mod live;
 mod post;
-mod reminders;
+pub mod reminders;
 
 use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
@@ -608,11 +608,12 @@ async fn live_now(registry: &Registry) {
         let Some(db) = crate::db::current() else {
             return;
         };
-        let names: Vec<String> = registry
-            .details()
-            .into_iter()
-            .filter_map(|s| s.name)
-            .collect();
+        let mut names: Vec<String> = Vec::new();
+        for name in registry.details().into_iter().filter_map(|s| s.name) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
         let watching = registry
             .watching_accounts()
             .iter()

@@ -15,6 +15,7 @@ use crate::calendar::{self, Answer, Edit, Entry};
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/calendar", get(all))
+        .route("/api/calendar/categories/forget", post(forget_category))
         .route("/api/calendar/entries", post(add_entry))
         .route(
             "/api/calendar/entries/{id}",
@@ -56,7 +57,20 @@ fn site(state: &AppState) -> String {
 }
 
 async fn all(State(state): State<AppState>) -> Response {
-    match calendar::for_phil(&state.game.db()).await {
+    shown(calendar::for_phil(&state.game.db()).await)
+}
+
+#[derive(Deserialize)]
+struct Category {
+    name: String,
+}
+
+async fn forget_category(State(state): State<AppState>, Json(req): Json<Category>) -> Response {
+    done(calendar::forget_category(&state.game.db(), &req.name).await)
+}
+
+fn shown(result: Result<serde_json::Value, crate::db::DbError>) -> Response {
+    match result {
         Ok(body) => Json(body).into_response(),
         Err(e) => (
             StatusCode::SERVICE_UNAVAILABLE,

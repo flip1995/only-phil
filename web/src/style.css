@@ -836,7 +836,7 @@ a.button.help {
   max-width: 420px;
 }
 
-/* A text field with a dropdown of earlier names (see nameCombo). */
+/* A text field with a dropdown of the categories (see categories.ts). */
 .combo {
   position: relative;
   display: flex;
@@ -884,6 +884,23 @@ a.button.help {
   padding: 6px 10px;
   border-radius: 6px;
   cursor: pointer;
+}
+
+.combo-list li:not(.combo-empty) {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.combo-forget {
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+}
+
+.combo-forget:hover {
+  color: var(--text);
 }
 
 .combo-list li.active,

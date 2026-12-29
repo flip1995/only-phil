@@ -19,7 +19,8 @@ const MAX_NAMED: usize = 3;
 #[derive(Debug, Clone, Deserialize)]
 pub struct Entry {
     pub title: String,
-    pub note: String,
+    #[serde(default)]
+    pub category: String,
     pub day: String,
     pub time: String,
     pub zone: String,
@@ -76,7 +77,7 @@ pub const OWN: &str = "own";
 const NOT_STREAMED: &str = ", not streamed by Phil";
 
 /// When an entry starts between `from` (not included) and `to`, if it does.
-fn starts(entry: &Entry, from: u64, to: u64, phils: &TimeZone) -> Option<u64> {
+pub fn starts(entry: &Entry, from: u64, to: u64, phils: &TimeZone) -> Option<u64> {
     let zone = TimeZone::get(&entry.zone).unwrap_or_else(|_| phils.clone());
     let first: Date = entry.day.parse().ok()?;
     let time: Time = entry.time.parse().ok()?;
@@ -162,7 +163,7 @@ pub fn soon(
             Some(Item {
                 start,
                 title: e.title.clone(),
-                detail: e.note.clone(),
+                detail: e.category.clone(),
             })
         }));
     }

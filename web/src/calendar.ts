@@ -110,7 +110,7 @@ export class WeekView<G extends Game = Game> {
   private item(item: Item<G>, now: number): HTMLElement {
     const { entry, at, games } = item;
     const game = item.game ?? games?.[0];
-    const detail = game?.league ?? entry?.note;
+    const detail = game?.league ?? entry?.category;
     const node = el(
       "div",
       { className: `cal-item${entry ? " own" : ""}${at !== null && at < now - OVER_MS ? " past" : ""}` },

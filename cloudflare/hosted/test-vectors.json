@@ -87,20 +87,20 @@
     "bad_league": "Paste a league's address from thesportsdb.com, or its number.",
     "entries": [
       {
-        "in": { "title": " Movie \u0007 night\n", "note": "", "day": "2027-02-28", "time": "20:15", "zone": "Europe/Berlin" },
-        "ok": { "title": "Movie night", "note": "", "day": "2027-02-28", "time": "20:15", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+        "in": { "title": " Movie \u0007 night\n", "category": "", "day": "2027-02-28", "time": "20:15", "zone": "Europe/Berlin" },
+        "ok": { "title": "Movie night", "category": "", "day": "2027-02-28", "time": "20:15", "zone": "Europe/Berlin", "repeat": "", "until": "" }
       },
       {
-        "in": { "title": "<b>x</b>", "note": " a  b ", "day": "2028-02-29", "time": "00:00", "zone": "UTC", "repeat": "weekly", "until": "2028-02-29" },
-        "ok": { "title": "<b>x</b>", "note": "a b", "day": "2028-02-29", "time": "00:00", "zone": "UTC", "repeat": "weekly", "until": "2028-02-29" }
+        "in": { "title": "<b>x</b>", "category": " a  b ", "day": "2028-02-29", "time": "00:00", "zone": "UTC", "repeat": "weekly", "until": "2028-02-29" },
+        "ok": { "title": "<b>x</b>", "category": "a b", "day": "2028-02-29", "time": "00:00", "zone": "UTC", "repeat": "weekly", "until": "2028-02-29" }
       },
       {
         "in": { "title": "No end", "day": "2027-01-01", "time": "23:59", "zone": "America/Argentina/Buenos_Aires", "repeat": "daily", "until": "" },
-        "ok": { "title": "No end", "note": "", "day": "2027-01-01", "time": "23:59", "zone": "America/Argentina/Buenos_Aires", "repeat": "daily", "until": "" }
+        "ok": { "title": "No end", "category": "", "day": "2027-01-01", "time": "23:59", "zone": "America/Argentina/Buenos_Aires", "repeat": "daily", "until": "" }
       },
       {
         "in": { "title": "Once", "day": "2027-01-01", "time": "12:00", "zone": "UTC", "repeat": "", "until": "2020-01-01" },
-        "ok": { "title": "Once", "note": "", "day": "2027-01-01", "time": "12:00", "zone": "UTC", "repeat": "", "until": "" }
+        "ok": { "title": "Once", "category": "", "day": "2027-01-01", "time": "12:00", "zone": "UTC", "repeat": "", "until": "" }
       },
       { "in": { "title": "  ", "day": "2027-01-01", "time": "12:00", "zone": "UTC" }, "error": "Enter a title." },
       { "in": { "title": "x", "day": "2027-02-29", "time": "12:00", "zone": "UTC" }, "error": "Enter a date and a time." },
@@ -210,7 +210,7 @@
       {
         "about": "a stream-free day, also when it is still the day before in UTC",
         "now": "2027-01-09T23:00:00Z", "zone": "Europe/Berlin", "free_days": ["2027-01-10"],
-        "entries": [{ "title": "Movie", "note": "", "day": "2027-01-10", "time": "00:15", "zone": "Europe/Berlin", "repeat": "", "until": "" }],
+        "entries": [{ "title": "Movie", "category": "", "day": "2027-01-10", "time": "00:15", "zone": "Europe/Berlin", "repeat": "", "until": "" }],
         "games": [{ "league_id": "1", "league": "NFL", "title": "night", "start": "2027-01-09T23:20:00Z" }],
         "out": []
       },
@@ -218,13 +218,13 @@
         "about": "own entries: once, weekly, daily, ended, another weekday, not yet",
         "now": "2027-01-09T18:30:00Z", "zone": "Europe/Berlin", "free_days": [],
         "entries": [
-          { "title": "once", "note": "Bring snacks", "day": "2027-01-09", "time": "20:00", "zone": "Europe/Berlin", "repeat": "", "until": "" },
-          { "title": "weekly", "note": "", "day": "2026-12-26", "time": "20:00", "zone": "Europe/Berlin", "repeat": "weekly", "until": "2027-01-09" },
-          { "title": "daily", "note": "", "day": "2027-01-01", "time": "19:45", "zone": "Europe/Berlin", "repeat": "daily", "until": "" },
-          { "title": "ended", "note": "", "day": "2027-01-01", "time": "20:00", "zone": "Europe/Berlin", "repeat": "daily", "until": "2027-01-08" },
-          { "title": "friday", "note": "", "day": "2027-01-01", "time": "20:00", "zone": "Europe/Berlin", "repeat": "weekly", "until": "" },
-          { "title": "next month", "note": "", "day": "2027-02-01", "time": "20:00", "zone": "Europe/Berlin", "repeat": "daily", "until": "" },
-          { "title": "too early", "note": "", "day": "2027-01-09", "time": "19:30", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+          { "title": "once", "category": "Bring snacks", "day": "2027-01-09", "time": "20:00", "zone": "Europe/Berlin", "repeat": "", "until": "" },
+          { "title": "weekly", "category": "", "day": "2026-12-26", "time": "20:00", "zone": "Europe/Berlin", "repeat": "weekly", "until": "2027-01-09" },
+          { "title": "daily", "category": "", "day": "2027-01-01", "time": "19:45", "zone": "Europe/Berlin", "repeat": "daily", "until": "" },
+          { "title": "ended", "category": "", "day": "2027-01-01", "time": "20:00", "zone": "Europe/Berlin", "repeat": "daily", "until": "2027-01-08" },
+          { "title": "friday", "category": "", "day": "2027-01-01", "time": "20:00", "zone": "Europe/Berlin", "repeat": "weekly", "until": "" },
+          { "title": "next month", "category": "", "day": "2027-02-01", "time": "20:00", "zone": "Europe/Berlin", "repeat": "daily", "until": "" },
+          { "title": "too early", "category": "", "day": "2027-01-09", "time": "19:30", "zone": "Europe/Berlin", "repeat": "", "until": "" }
         ],
         "games": [],
         "out": [
@@ -236,14 +236,14 @@
       {
         "about": "repeats keep their local time in summer",
         "now": "2027-07-03T17:45:00Z", "zone": "Europe/Berlin", "free_days": [],
-        "entries": [{ "title": "Movie", "note": "", "day": "2027-01-09", "time": "20:00", "zone": "Europe/Berlin", "repeat": "weekly", "until": "" }],
+        "entries": [{ "title": "Movie", "category": "", "day": "2027-01-09", "time": "20:00", "zone": "Europe/Berlin", "repeat": "weekly", "until": "" }],
         "games": [],
         "out": [["2027-07-03T18:00:00Z", "Movie", ""]]
       },
       {
         "about": "a time skipped by the clock change moves on by an hour",
         "now": "2027-03-28T01:10:00Z", "zone": "Europe/Berlin", "free_days": [],
-        "entries": [{ "title": "Movie", "note": "", "day": "2027-03-28", "time": "02:30", "zone": "Europe/Berlin", "repeat": "", "until": "" }],
+        "entries": [{ "title": "Movie", "category": "", "day": "2027-03-28", "time": "02:30", "zone": "Europe/Berlin", "repeat": "", "until": "" }],
         "games": [],
         "out": [["2027-03-28T01:30:00Z", "Movie", ""]]
       },
@@ -251,8 +251,8 @@
         "about": "midnight in another time zone; an unknown one counts as Phil's",
         "now": "2027-01-09T14:45:00Z", "zone": "Europe/Berlin", "free_days": [],
         "entries": [
-          { "title": "Tokyo", "note": "", "day": "2027-01-10", "time": "00:00", "zone": "Asia/Tokyo", "repeat": "", "until": "" },
-          { "title": "Nowhere", "note": "", "day": "2027-01-09", "time": "16:00", "zone": "Not/AZone", "repeat": "", "until": "" }
+          { "title": "Tokyo", "category": "", "day": "2027-01-10", "time": "00:00", "zone": "Asia/Tokyo", "repeat": "", "until": "" },
+          { "title": "Nowhere", "category": "", "day": "2027-01-09", "time": "16:00", "zone": "Not/AZone", "repeat": "", "until": "" }
         ],
         "games": [],
         "out": [["2027-01-09T15:00:00Z", "Nowhere", ""], ["2027-01-09T15:00:00Z", "Tokyo", ""]]
@@ -274,7 +274,7 @@
         "about": "unticked leagues and own entries",
         "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": [],
         "entries": [
-          { "title": "Movie", "note": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+          { "title": "Movie", "category": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
         ],
         "games": [
           { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 0 },
@@ -289,7 +289,7 @@
         "about": "picked teams, once each, also those Phil streams",
         "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": [],
         "entries": [
-          { "title": "Movie", "note": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+          { "title": "Movie", "category": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
         ],
         "games": [
           { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 0 },
@@ -304,7 +304,7 @@
         "about": "only the own calendar: no entries of Phil's, his streams still count as such",
         "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": [],
         "entries": [
-          { "title": "Movie", "note": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+          { "title": "Movie", "category": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
         ],
         "games": [
           { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 0 },
@@ -355,7 +355,7 @@
         "about": "on a stream-free day the own games still come, as not streamed",
         "now": "2027-01-09T17:00:00Z", "zone": "Europe/Berlin", "free_days": ["2027-01-09"],
         "entries": [
-          { "title": "Movie", "note": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
+          { "title": "Movie", "category": "", "day": "2027-01-09", "time": "18:20", "zone": "Europe/Berlin", "repeat": "", "until": "" }
         ],
         "games": [
           { "league_id": "1", "league": "NFL", "title": "A vs B", "home": "A", "away": "B", "start": "2027-01-09T17:20:00Z", "streamed": 1, "conference": 0 },

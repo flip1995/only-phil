@@ -27,7 +27,10 @@ const MAX_FREE_DAYS: usize = 1000;
 /// Days changed in one go (a drag over a year).
 const MAX_DAYS_AT_ONCE: usize = 400;
 pub const MAX_TITLE: usize = 80;
-const MAX_NOTE: usize = 200;
+/// Like a stream's name ([`crate::media::registry`]).
+const MAX_CATEGORY: usize = 60;
+/// Own categories kept; the ones not used for longest go.
+const MAX_CATEGORIES: usize = 50;
 pub const MAX_TEAM: usize = 60;
 /// Old entries and free days go after this long.
 pub const KEPT_DAYS: u64 = 30;
@@ -190,7 +193,7 @@ fn clean_picks(raw: &Picks) -> Result<Picks, String> {
 #[serde(default)]
 pub struct Entry {
     title: String,
-    note: String,
+    category: String,
     day: String,
     time: String,
     zone: String,
@@ -201,7 +204,7 @@ pub struct Entry {
 impl Entry {
     fn cleaned(mut self) -> Result<Self, String> {
         self.title = clean(&self.title, MAX_TITLE);
-        self.note = clean(&self.note, MAX_NOTE);
+        self.category = clean(&self.category, MAX_CATEGORY);
         if self.title.is_empty() {
             return Err(BAD_TITLE.into());
         }
@@ -249,7 +252,7 @@ pub fn day_before(now: u64, days: u64) -> String {
     format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
 }
 
-const ENTRIES: &str = "SELECT id, title, note, day, time, zone, repeat, until \
+const ENTRIES: &str = "SELECT id, title, note AS category, day, time, zone, repeat, until \
      FROM calendar_entries ORDER BY day, time, id";
 /// 1: shown because of "All teams", not for a picked team. Such games at the
 /// same time become one entry, the conference (web/src/calendar-days.ts).
@@ -441,6 +444,7 @@ pub async fn for_phil(db: &Db) -> Result<Value, DbError> {
         ])
         .await?;
     Ok(json!({
+        "categories": categories(db).await?,
         "hosted": db.is_hosted(),
         "own_key": !rows[4].is_empty(),
         "entries": rows[0],
@@ -448,6 +452,111 @@ pub async fn for_phil(db: &Db) -> Result<Value, DbError> {
         "free_days": days(&rows[2]),
         "leagues": leagues(&rows[3], &["teams", "known_teams"]),
     }))
+}
+
+// ---------- Categories ----------
+// What a stream or an own entry is: a league, or a name Phil typed once.
+
+/// Categories on now or soon come first in the list: from this long ago …
+const SOON_FROM: u64 = 6 * 3600;
+/// … to this far ahead.
+const SOON_TO: u64 = 12 * 3600;
+
+const LEAGUE_NAMES: &str = "SELECT name FROM calendar_leagues ORDER BY added, id";
+const OWN_CATEGORIES: &str = "SELECT name FROM calendar_categories ORDER BY used DESC, name";
+
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// All categories: what's planned about now, then the leagues, then Phil's
+/// own (`own`: can be removed).
+async fn categories(db: &Db) -> Result<Value, DbError> {
+    let now = unix_now();
+    let (from, to) = (now.saturating_sub(SOON_FROM), now + SOON_TO);
+    let rows = db
+        .query(vec![
+            sql!(LEAGUE_NAMES),
+            sql!(OWN_CATEGORIES),
+            sql!(ENTRIES),
+            sql!(
+                "SELECT league, MIN(start) AS start FROM calendar_shown \
+                 WHERE hidden = 0 AND status = '' AND day = '' \
+                   AND start > CAST(?1 AS INTEGER) AND start <= CAST(?2 AS INTEGER) GROUP BY league",
+                from,
+                to
+            ),
+        ])
+        .await?;
+    let names = |rows: &[Row]| -> Vec<String> { rows.iter().map(|r| text(r, "name")).collect() };
+    let (leagues, own) = (names(&rows[0]), names(&rows[1]));
+    let mut soon: Vec<(u64, String)> = rows[3]
+        .iter()
+        .map(|r| (int(r, "start") as u64, text(r, "league")))
+        .collect();
+    soon.extend(rows[2].iter().filter_map(|r| {
+        let entry = serde_json::from_value(Value::Object(r.clone())).ok()?;
+        let start = crate::push::reminders::starts(&entry, from, to, &jiff::tz::TimeZone::UTC)?;
+        Some((start, entry.category))
+    }));
+    soon.sort_by_key(|(start, _)| start.abs_diff(now));
+    let mut list: Vec<String> = Vec::new();
+    for name in soon
+        .into_iter()
+        .map(|(_, name)| name)
+        .chain(leagues.clone())
+        .chain(own)
+    {
+        if !name.is_empty() && !list.iter().any(|n| same(n, &name)) {
+            list.push(name);
+        }
+    }
+    let list = list
+        .iter()
+        .map(|name| json!({ "name": name, "own": !leagues.iter().any(|l| same(l, name)) }));
+    Ok(list.collect())
+}
+
+/// The category as it is spelled already, else a new one; "" stays "".
+pub async fn category(db: &Db, name: &str) -> Result<String, String> {
+    let name = clean(name, MAX_CATEGORY);
+    if name.is_empty() {
+        return Ok(name);
+    }
+    let known = db
+        .query(vec![sql!(LEAGUE_NAMES), sql!(OWN_CATEGORIES)])
+        .await
+        .map_err(|e| e.to_string())?;
+    let find = |rows: &[Row]| {
+        rows.iter()
+            .map(|r| text(r, "name"))
+            .find(|n| same(n, &name))
+    };
+    if let Some(league) = find(&known[0]) {
+        return Ok(league);
+    }
+    let name = find(&known[1]).unwrap_or(name);
+    let stmts = vec![
+        sql!(
+            "INSERT INTO calendar_categories (name, used) VALUES (?1, CAST(?2 AS INTEGER)) \
+             ON CONFLICT (name) DO UPDATE SET used = excluded.used",
+            name,
+            unix_now()
+        ),
+        sql!(
+            "DELETE FROM calendar_categories WHERE name NOT IN \
+             (SELECT name FROM calendar_categories ORDER BY used DESC, name LIMIT CAST(?1 AS INTEGER))",
+            MAX_CATEGORIES
+        ),
+    ];
+    db.query(stmts).await.map_err(|e| e.to_string())?;
+    Ok(name)
+}
+
+/// Takes one of Phil's own off the list; what has it keeps it.
+pub async fn forget_category(db: &Db, name: &str) -> Result<(), String> {
+    let stmt = sql!("DELETE FROM calendar_categories WHERE name = ?1", name);
+    write(db, vec![stmt], None).await
 }
 
 // ---------- Changing ----------
@@ -465,7 +574,8 @@ async fn write(db: &Db, mut stmts: Vec<Stmt>, missing: Option<&str>) -> Result<(
 }
 
 pub async fn add_entry(db: &Db, entry: Entry) -> Result<(), String> {
-    let e = entry.cleaned()?;
+    let mut e = entry.cleaned()?;
+    e.category = category(db, &e.category).await?;
     let old = day_before(unix_now(), KEPT_DAYS);
     let id = &crate::auth::random_token()[..16];
     let mut stmts = vec![
@@ -479,7 +589,7 @@ pub async fn add_entry(db: &Db, entry: Entry) -> Result<(), String> {
              WHERE (SELECT COUNT(*) FROM calendar_entries) < CAST(?9 AS INTEGER) RETURNING id",
             id,
             e.title,
-            e.note,
+            e.category,
             e.day,
             e.time,
             e.zone,
@@ -498,13 +608,14 @@ pub async fn add_entry(db: &Db, entry: Entry) -> Result<(), String> {
 }
 
 pub async fn change_entry(db: &Db, id: &str, entry: Entry) -> Result<(), String> {
-    let e = entry.cleaned()?;
+    let mut e = entry.cleaned()?;
+    e.category = category(db, &e.category).await?;
     let stmt = sql!(
         "UPDATE calendar_entries SET title = ?2, note = ?3, day = ?4, time = ?5, zone = ?6, \
          repeat = ?7, until = ?8 WHERE id = ?1 RETURNING id",
         id,
         e.title,
-        e.note,
+        e.category,
         e.day,
         e.time,
         e.zone,
@@ -835,7 +946,7 @@ mod tests {
                 (Err(e), Value::Null) => assert_eq!(e, case["error"], "{case}"),
                 (Ok(e), ok) => {
                     let got = json!({
-                        "title": e.title, "note": e.note, "day": e.day, "time": e.time,
+                        "title": e.title, "category": e.category, "day": e.day, "time": e.time,
                         "zone": e.zone, "repeat": e.repeat, "until": e.until,
                     });
                     assert_eq!(&got, ok, "{case}");
@@ -875,6 +986,54 @@ mod tests {
                 .collect();
             assert_eq!(json!(conference), case["conference"], "{case}");
         }
+    }
+
+    async fn listed(db: &Db) -> Vec<(String, bool)> {
+        let list = for_phil(db).await.unwrap()["categories"].clone();
+        let list = list.as_array().unwrap().iter();
+        list.map(|c| (c["name"].as_str().unwrap().into(), c["own"] == true))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn categories_are_leagues_and_own_names() {
+        let db = db().await;
+        league(&db, "1", &[]).await;
+        let name = text(&db.rows(sql!(LEAGUE_NAMES)).await.unwrap()[0], "name");
+        let league = (name.clone(), false);
+        assert_eq!(listed(&db).await, std::slice::from_ref(&league));
+
+        // The spelling from before wins, a league's first.
+        assert_eq!(category(&db, "").await.unwrap(), "");
+        assert_eq!(category(&db, &name.to_uppercase()).await.unwrap(), name);
+        assert_eq!(
+            category(&db, " Movie  night ").await.unwrap(),
+            "Movie night"
+        );
+        assert_eq!(category(&db, "MOVIE NIGHT").await.unwrap(), "Movie night");
+        let movie = ("Movie night".to_owned(), true);
+        assert_eq!(listed(&db).await, [league.clone(), movie.clone()]);
+
+        // An entry's new category is on the list, first while it is on.
+        let today = day_before(unix_now(), 0);
+        let quiz = json!({ "title": "Q", "category": "Quiz", "day": today, "time": "00:00", "zone": "UTC", "repeat": "daily" });
+        add_entry(&db, entry(quiz)).await.unwrap();
+        let list = listed(&db).await;
+        assert_eq!(list.len(), 3);
+        assert!(list.contains(&("Quiz".into(), true)));
+
+        // Off the list; the entry keeps it.
+        forget_category(&db, "Movie night").await.unwrap();
+        assert!(!listed(&db).await.contains(&movie));
+        assert_eq!(
+            for_friends(&db).await.unwrap()["entries"][0]["category"],
+            "Quiz"
+        );
+        for i in 0..MAX_CATEGORIES + 5 {
+            category(&db, &format!("c{i}")).await.unwrap();
+        }
+        let own = db.rows(sql!(OWN_CATEGORIES)).await.unwrap();
+        assert_eq!(own.len(), MAX_CATEGORIES);
     }
 
     #[tokio::test]

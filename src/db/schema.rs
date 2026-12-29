@@ -10,6 +10,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("schema/002_calendar.sql"),
     include_str!("schema/003_push.sql"),
     include_str!("schema/004_my_calendar.sql"),
+    include_str!("schema/005_categories_ranking_links.sql"),
 ];
 
 /// The version the newest migration sets.

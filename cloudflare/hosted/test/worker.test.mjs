@@ -9,7 +9,7 @@ import { workerModules } from "./modules.mjs";
 
 const dir = new URL("..", import.meta.url);
 const vectors = JSON.parse(readFileSync(new URL("test-vectors.json", dir), "utf8"));
-const schemas = ["001_init", "002_calendar", "003_push", "004_my_calendar"].map((name) =>
+const schemas = ["001_init", "002_calendar", "003_push", "004_my_calendar", "005_categories_ranking_links"].map((name) =>
   readFileSync(new URL(`../../src/db/schema/${name}.sql`, dir), "utf8"),
 );
 const b64 = (text) => Buffer.from(text).toString("base64");
@@ -816,7 +816,7 @@ test("calendar: rules match the test vectors", async () => {
         continue;
       }
       assert.equal(r.status, 200, r.text);
-      const { id, ...row } = await db.prepare("SELECT * FROM calendar_entries").first();
+      const { id, ...row } = await db.prepare("SELECT id, title, note AS category, day, time, zone, repeat, until FROM calendar_entries").first();
       assert.match(id, /^[0-9a-f]{16}$/);
       assert.deepEqual(row, ok);
     }
@@ -990,6 +990,12 @@ test("calendar: leagues, entries and free days", async () => {
     assert.equal(none.length, 0, "old ones go");
     assert.equal((await cal(`/entries/${saved.id}`, { ...entry, title: "Quiz" })).status, 200);
     assert.equal((await cal("/entries/abc", entry)).json.error, "No such entry.");
+    await cal(`/entries/${saved.id}`, { ...entry, title: "Quiz", category: "Fun" });
+    await cal(`/entries/${saved.id}`, { ...entry, title: "Quiz", category: "fun" });
+    const own = async () => (await cal("")).json.categories.filter((c) => c.own).map((c) => c.name);
+    assert.deepEqual(await own(), ["Fun"]);
+    assert.equal((await cal("")).json.entries[0].category, "Fun");
+    assert.equal((await cal("/categories/forget", { name: "Fun" })).status, 200);
     assert.equal((await cal("/free-days", { days: [today, "2099-12-31"], free: true })).status, 200);
     assert.equal((await cal("/free-days", { days: [today], free: true })).status, 200);
     for (const body of [{ days: [], free: true }, { days: ["2027-02-30"], free: true }, { days: [today] }, {}]) {

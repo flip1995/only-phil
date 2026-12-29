@@ -70,7 +70,8 @@ pub struct StreamDetail {
 }
 
 struct Entry {
-    /// `info.title` is the name, or else `source_title`.
+    /// `info.title` is the name (with a number if another stream has it too),
+    /// or else `source_title`.
     info: StreamInfo,
     source_title: String,
     name: Option<String>,
@@ -159,6 +160,17 @@ impl Drop for AudienceSeat {
         let mut audience = self.registry.audience.lock().unwrap();
         audience.pages.remove(&self.page);
     }
+}
+
+/// `name`, or the first of "name 2", "name 3" … no other stream has.
+fn free_title(entries: &[Entry], id: StreamId, name: &str) -> String {
+    let taken = |title: &str| {
+        let mut others = entries.iter().filter(|e| e.info.id != id);
+        others.any(|e| e.name.is_some() && e.info.title == title)
+    };
+    let numbered = (2..).map(|n| format!("{name} {n}"));
+    let mut titles = std::iter::once(name.to_owned()).chain(numbered);
+    titles.find(|t| !taken(t)).unwrap_or_default()
 }
 
 pub struct Registry {
@@ -439,17 +451,15 @@ impl Registry {
         drop(entries);
     }
 
-    /// Names a stream for the viewers (their tab title). An empty name goes
-    /// back to the source's title. Returns the title viewers now see.
+    /// Names a stream for the viewers (their tab title; the second "NFL" is
+    /// "NFL 2" there). An empty name goes back to the source's title. Returns the title viewers now see.
     pub fn rename(&self, id: StreamId, name: &str) -> Option<String> {
         let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
         let mut inner = self.inner.lock().unwrap();
+        let title = (!name.is_empty()).then(|| free_title(&inner.entries, id, &name));
         let entry = inner.entries.iter_mut().find(|e| e.info.id == id)?;
+        entry.info.title = title.unwrap_or_else(|| entry.source_title.clone());
         entry.name = (!name.is_empty()).then_some(name);
-        entry.info.title = entry
-            .name
-            .clone()
-            .unwrap_or_else(|| entry.source_title.clone());
         let title = entry.info.title.clone();
         self.publish(&inner);
         tracing::info!(id, %title, "stream renamed");
@@ -581,6 +591,23 @@ mod tests {
             MAX_NAME_CHARS
         );
         assert_eq!(registry.rename(id + 1, "Nope"), None);
+        // Two streams of the same category: numbered for viewers only.
+        assert_eq!(registry.rename(id, "NFL").as_deref(), Some("NFL"));
+        let spec = SourceSpec::TestPattern { variant: 1 };
+        let second = registry
+            .add(spec, "Window".into(), StreamQuality::default())
+            .unwrap()
+            .id;
+        assert_eq!(registry.rename(second, "NFL").as_deref(), Some("NFL 2"));
+        assert_eq!(registry.rename(second, "NFL").as_deref(), Some("NFL 2"));
+        assert_eq!(registry.rename(id, "NFL").as_deref(), Some("NFL"));
+        let labels: Vec<_> = registry
+            .snapshot()
+            .streams
+            .into_iter()
+            .map(|s| s.label)
+            .collect();
+        assert_eq!(labels, ["NFL", "NFL"]);
         registry.stop_all();
     }
 

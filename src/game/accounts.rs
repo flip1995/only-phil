@@ -89,6 +89,9 @@ pub fn forget(name_key: &str) -> Vec<Stmt> {
         sql!("DELETE FROM notices WHERE name_key = ?1", name_key),
         sql!("DELETE FROM push_choices WHERE name_key = ?1", name_key),
         sql!("DELETE FROM calendar_choices WHERE name_key = ?1", name_key),
+        sql!("DELETE FROM calendar_links WHERE name_key = ?1", name_key),
+        sql!("DELETE FROM monthly_points WHERE name_key = ?1", name_key),
+        sql!("DELETE FROM ranking_hidden WHERE name_key = ?1", name_key),
     ]
 }
 

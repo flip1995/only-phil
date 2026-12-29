@@ -60,9 +60,6 @@ pub struct Settings {
     pub wrapped_button: bool,
     /// Send friends who want it a notification when streaming starts.
     pub notify_live: bool,
-    /// Names given to streams, newest first: the dashboard offers them
-    /// again, so the same show keeps the same name (and adds up in Wrapped).
-    pub stream_names: Vec<String>,
     /// Hosted mode: the data in Cloudflare D1 and a Worker serving the site
     /// while the PC is off.
     pub hosting: HostingSettings,
@@ -96,32 +93,6 @@ impl HostingSettings {
                 api_base: crate::db::d1::API_BASE.to_owned(),
             }
         })
-    }
-}
-
-/// How many stream names the dashboard remembers.
-pub const MAX_STREAM_NAMES: usize = 50;
-
-impl Settings {
-    /// Puts `name` first in [`Settings::stream_names`] and returns the
-    /// spelling to use: an earlier name that differs only in case wins, so
-    /// "darts" stays "Darts" (one show in Wrapped). Empty names: `""`.
-    pub fn remember_stream_name(&mut self, name: &str) -> String {
-        let name = name.trim();
-        if name.is_empty() {
-            return String::new();
-        }
-        let earlier = self
-            .stream_names
-            .iter()
-            .position(|n| n.eq_ignore_ascii_case(name));
-        let name = match earlier {
-            Some(i) => self.stream_names.remove(i),
-            None => name.to_owned(),
-        };
-        self.stream_names.insert(0, name.clone());
-        self.stream_names.truncate(MAX_STREAM_NAMES);
-        name
     }
 }
 
@@ -362,7 +333,6 @@ impl Default for Settings {
             wrapped_collect: true,
             wrapped_button: false,
             notify_live: true,
-            stream_names: Vec::new(),
             hosting: HostingSettings::default(),
         }
     }
@@ -802,23 +772,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn stream_names_are_remembered_newest_first() {
-        let mut s = Settings::default();
-        assert_eq!(s.remember_stream_name(" Darts "), "Darts");
-        s.remember_stream_name("Bundesliga");
-        assert_eq!(s.remember_stream_name("darts"), "Darts");
-        assert_eq!(s.remember_stream_name("   "), "");
-        assert_eq!(s.stream_names, ["Darts", "Bundesliga"]);
-        assert_eq!(s.remember_stream_name("BUNDESLIGA"), "Bundesliga");
-        assert_eq!(s.stream_names, ["Bundesliga", "Darts"]);
-        for i in 0..MAX_STREAM_NAMES + 5 {
-            s.remember_stream_name(&format!("Show {i}"));
-        }
-        assert_eq!(s.stream_names.len(), MAX_STREAM_NAMES);
-        assert_eq!(s.stream_names[0], format!("Show {}", MAX_STREAM_NAMES + 4));
-    }
 
     fn temp_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

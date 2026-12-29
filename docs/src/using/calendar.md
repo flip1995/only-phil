@@ -3,7 +3,7 @@
 Under **Calendar** in the control panel (and on the
 [admin page](../options/admin.md)) you plan what your friends see:
 
-- **+ Entry** adds your own: title, day, time, an optional note, and if you like
+- **+ Entry** adds your own: title, category, day, time, and if you like
   every day or every week. Click an entry to change or delete it.
 - **Stream-free days:** click a day, or drag over several (on a phone: tap the
   first, then the last). The calendar marks these days as stream-free; games
@@ -23,6 +23,13 @@ You can add up to 12 leagues. TheSportsDB's free access allows only a few
 requests a minute, so an update may pause for a minute or two, even within a
 league; **Retry now** tries right away. Leagues without match days there (mostly
 those with games every day) show at most 3 games per day.
+
+## Categories
+
+A category says what a stream or an entry is, like "NFL" or "Movie night". There
+is one list for both: what is planned about now comes first, then your leagues,
+then your own ones. Type a new one to add it; × takes one of your own off the
+list. A league's games always have the league as their category.
 
 ## Your friends' own calendars
 

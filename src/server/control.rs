@@ -142,37 +142,37 @@ async fn streams(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(json!({
         "streams": state.registry.details(),
         "online": state.registry.online(),
-        "names": state.settings.get().stream_names,
     }))
 }
 
 #[derive(Deserialize)]
 struct AddStream {
     source: SourceSpec,
-    /// What viewers (and Wrapped) call it; empty or missing: the source's title.
+    /// Its category: what viewers and Wrapped call it. Empty or missing: the
+    /// source's title.
     #[serde(default)]
     name: String,
 }
 
-/// Remembers a stream name for the dashboard's list and returns the spelling
-/// to use (an earlier name wins over a different case).
-fn remembered_name(state: &AppState, name: &str) -> String {
-    match state.settings.update(|s| s.remember_stream_name(name)) {
+/// The category as it is spelled already (see [`crate::calendar::category`]).
+/// Without the database: as typed, and not remembered.
+async fn category(state: &AppState, name: &str) -> String {
+    match crate::calendar::category(&state.game.db(), name).await {
         Ok(name) => name,
         Err(e) => {
-            tracing::warn!("couldn't remember the stream name: {e:#}");
+            tracing::warn!("couldn't remember the category: {e}");
             name.trim().to_owned()
         }
     }
 }
 
 async fn add_stream(State(state): State<AppState>, Json(req): Json<AddStream>) -> Response {
+    let name = category(&state, &req.name).await;
     let result = tokio::task::spawn_blocking(move || {
         let title = platform::title_of(&req.source)
             .ok_or_else(|| anyhow::anyhow!("this source is no longer available"))?;
         let quality = state.settings.get().stream_quality;
         let mut info = state.registry.add(req.source, title, quality)?;
-        let name = remembered_name(&state, &req.name);
         if !name.is_empty()
             && let Some(title) = state.registry.rename(info.id, &name)
         {
@@ -382,7 +382,7 @@ async fn rename_stream(
     Path(id): Path<StreamId>,
     Json(req): Json<RenameStream>,
 ) -> Response {
-    let name = remembered_name(&state, &req.name);
+    let name = category(&state, &req.name).await;
     match state.registry.rename(id, &name) {
         Some(title) => Json(json!({ "title": title })).into_response(),
         None => error(StatusCode::NOT_FOUND, "no such stream"),
