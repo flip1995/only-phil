@@ -157,10 +157,11 @@ export class FriendCalendar {
   private problem = el("p", { className: "hint" });
   private about = el("p", { className: "hint cal-about" });
   private edit = button("My calendar", { hidden: true, title: "Choose what your calendar shows" });
+  private app = button("Calendar app", { title: "See this calendar in Google Calendar, Apple Calendar, Outlook, …" });
   readonly element = el(
     "div",
     { className: "friend-calendar" },
-    el("div", { className: "row cal-mine" }, this.edit, this.about),
+    el("div", { className: "row cal-mine" }, this.edit, this.app, this.about),
     this.view.element,
     this.problem,
   );
@@ -171,7 +172,43 @@ export class FriendCalendar {
 
   constructor() {
     this.edit.addEventListener("click", () => this.mine && this.choose(this.mine));
+    this.app.addEventListener("click", () => this.showLink());
     setInterval(() => this.tick(), 60_000);
+  }
+
+  /** The address to add in a calendar app. */
+  private async showLink() {
+    let link: { path: string; own: boolean };
+    try {
+      link = await get("/api/calendar/link");
+    } catch {
+      this.problem.textContent = "The link isn't available right now.";
+      return;
+    }
+    this.problem.textContent = "";
+    const address = el("input", { type: "text", readOnly: true, value: location.origin + link.path });
+    address.addEventListener("focus", () => address.select());
+    dialog(
+      "Calendar app",
+      [
+        el("p", {}, "Add this address in your calendar app, as a calendar from a URL (a subscription). It then keeps itself up to date."),
+        address,
+        el(
+          "p",
+          { className: "hint" },
+          link.own
+            ? "This is your own calendar, with what you chose under My calendar. Anyone with the address can see it."
+            : "This is Phil's calendar. Anyone with the address can see it. If you change My calendar later, you get an address of your own to add here.",
+        ),
+        el("p", { className: "hint" }, "Your app decides how often it looks for changes; with Google that can take a day."),
+      ],
+      async () => {
+        address.select();
+        await navigator.clipboard.writeText(address.value);
+      },
+      [],
+      "Copy",
+    );
   }
 
   /** Who is logged in on this page (empty: nobody, then it is Phil's calendar). */

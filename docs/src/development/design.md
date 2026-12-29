@@ -254,6 +254,14 @@ points that were just taken away. The PC writes only the columns it changed
 and adds logins and password links only for accounts that still exist, so it
 never undoes a change from the admin page.
 
+## Monthly ranking
+
+`monthly_points` has one row per month (in Phil's time zone) and account. The PC
+adds to it whenever watching earns points or a prediction is resolved; a refund
+is taken out of the month the prediction ended in. It doesn't use Wrapped's
+lines, as Wrapped can be off. `src/game/ranking.rs` counts and shows it.
+`ranking_hidden` lists who doesn't want to be in it; their points still count.
+
 ## Calendar
 
 What Phil streams this week and next week. The tables (`002_calendar.sql`) hold
@@ -294,6 +302,14 @@ Phil's teams match as part of a name, a friend's picks only whole names.
 
 A league's teams are those in its stored games and in `calendar_teams`, which is
 written only when Phil presses **Update teams**.
+
+**Calendar apps.** `/calendar/<token>.ics` (`src/ics.rs`, from the PC or the
+Worker) needs no login, as calendar apps have none: the token is the secret, kept
+readable in `calendar_links` because the page shows it again. The row with the
+empty name is the link everybody shares. The events are what `reminders::soon`
+finds for the two weeks, so conferences, stream-free days and picked games are
+the same as for reminders; games without a time are left out. Repeats are written
+out as single events, which needs no time zone rules in the file.
 
 Without its tables, the Worker skips the reminders silently. So a new Worker that
 needs new tables may only go live after they exist. The app does it in that

@@ -4,11 +4,11 @@ import { el } from "./game-lists";
 export const button = (label: string, props: Partial<HTMLButtonElement> = {}) => el("button", { type: "button", ...props }, label);
 
 /** A form in a dialog; `save` closes it unless it throws. */
-export function dialog(title: string, fields: Node[], save: () => Promise<unknown>, extra: { label?: string; act: () => Promise<unknown> }[] = []) {
+export function dialog(title: string, fields: Node[], save: () => Promise<unknown>, extra: { label?: string; act: () => Promise<unknown> }[] = [], saveLabel = "Save") {
   const error = el("p", { className: "error" });
   error.setAttribute("role", "alert");
   const cancel = button("Cancel");
-  const submit = el("button", { type: "submit", className: "primary" }, "Save");
+  const submit = el("button", { type: "submit", className: "primary" }, saveLabel);
   const form = el("form", {}, el("h3", {}, title), ...fields, error);
   const box = el("dialog", { className: "dialog-box cal-dialog" }, form);
   const run = async (work: () => Promise<unknown>) => {

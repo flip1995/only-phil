@@ -183,3 +183,15 @@ async fn run_ticket(db: &Db, ticket: &str, body: &Value) -> Result<Answer, DbErr
         _ => Ok(problem(404, "Not found.")),
     }
 }
+
+/// The file for calendar apps; they can't log in.
+pub async fn file(db: &Db, name: &str) -> Answer {
+    match crate::ics::file(db, name, None).await {
+        Ok(Some(calendar)) => {
+            let kind = "text/calendar; charset=utf-8";
+            Answer::new(200, kind, http::Body::Text(calendar)).header("cache-control", "no-cache")
+        }
+        Ok(None) => http::empty(404),
+        Err(e) => http::failed(&e),
+    }
+}

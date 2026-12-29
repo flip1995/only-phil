@@ -493,7 +493,15 @@ pub async fn remind(db: &Db, zone: Option<TimeZone>, limit: usize) -> Result<(),
     }
     let mut due: BTreeMap<u64, BTreeMap<String, Value>> = BTreeMap::new();
     for (wants, devices) in groups {
-        let items = reminders::soon(&entries, &games, &free, now, &zone, &wants);
+        let items = reminders::soon(
+            &entries,
+            &games,
+            &free,
+            now,
+            now + reminders::LEAD,
+            &zone,
+            &wants,
+        );
         for items in items.chunk_by(|a, b| a.start == b.start) {
             let start = items[0].start;
             let message = reminders::message(items);
@@ -533,7 +541,7 @@ pub async fn remind(db: &Db, zone: Option<TimeZone>, limit: usize) -> Result<(),
 
 /// Phil's time zone from the `site` values; an older only-phil saved just the
 /// minutes from UTC.
-fn phils_zone(name: &str, minutes: &str) -> TimeZone {
+pub fn phils_zone(name: &str, minutes: &str) -> TimeZone {
     TimeZone::get(name).unwrap_or_else(|_| {
         let hours = (minutes.parse::<f64>().unwrap_or(0.0) / 60.0).round() as i8;
         jiff::tz::Offset::from_hours(hours).map_or(TimeZone::UTC, TimeZone::fixed)

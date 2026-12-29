@@ -64,6 +64,13 @@ close betting and pick the winner, or cancel it (every bet goes back, yours
 too). Don't want them? Untick **Show predictions** in the Account menu; you
 still collect points.
 
+## Ranking
+
+**Ranking** in the Account menu shows who collected the most ★ this month by
+watching and with predictions (lost bets count too, gifts don't), and who won
+last month. Only friends with an account see it. Don't want to be in it? Untick
+**Show me in the ranking**.
+
 ## Gifts
 
 In the Account menu, **Gift points** sends some of your points to another
@@ -86,6 +93,12 @@ Logged in to your account, **My calendar** makes it your own, on all your
 devices. Untick **Phil's streams** to hide what he plans, and under **My games**
 add leagues, or only some of their teams. Games Phil doesn't stream have another
 colour and say "Not streamed". **Reset** brings Phil's calendar back.
+
+**Calendar app** gives you an address for Google Calendar, Apple Calendar,
+Outlook and others: add it there as a calendar from a URL, and it keeps itself up
+to date (how often is up to the app; with Google it can take a day). Games show up
+once their time is known. If you changed **My calendar**, the address is for your
+own one. Anyone who has an address can see that calendar.
 
 ## Notifications
 

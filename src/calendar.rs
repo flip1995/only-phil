@@ -243,7 +243,7 @@ const STARTS: std::ops::Range<u64> = 946_684_800..4_102_444_800;
 
 /// Games from here on (Unix seconds) to there can be in this week or the
 /// next, in any time zone.
-fn window(now: u64) -> (u64, u64) {
+pub fn window(now: u64) -> (u64, u64) {
     (now.saturating_sub(9 * DAY), now + 16 * DAY)
 }
 
@@ -393,7 +393,7 @@ pub async fn set_mine(db: &Db, name_key: &str, mine: &Mine) -> Result<(), String
     db.query(stmts).await.map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// For the reminders ([`crate::push`]): Phil's own entries, the games that
+/// For the reminders ([`crate::push`]) and calendar apps ([`crate::ics`]): Phil's own entries, the games that
 /// start after `from` and until `to` (Unix seconds), streamed or not, and the
 /// stream-free days ([`days`]).
 pub fn starting(from: u64, to: u64) -> Vec<Stmt> {
@@ -496,8 +496,8 @@ async fn categories(db: &Db) -> Result<Value, DbError> {
         .collect();
     soon.extend(rows[2].iter().filter_map(|r| {
         let entry = serde_json::from_value(Value::Object(r.clone())).ok()?;
-        let start = crate::push::reminders::starts(&entry, from, to, &jiff::tz::TimeZone::UTC)?;
-        Some((start, entry.category))
+        let start = crate::push::reminders::starts(&entry, from, to, &jiff::tz::TimeZone::UTC);
+        Some((*start.first()?, entry.category))
     }));
     soon.sort_by_key(|(start, _)| start.abs_diff(now));
     let mut list: Vec<String> = Vec::new();

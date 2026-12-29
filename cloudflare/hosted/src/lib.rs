@@ -40,6 +40,9 @@ mod calendar;
 #[path = "../../../src/net/date.rs"]
 pub mod date;
 #[allow(dead_code)]
+#[path = "../../../src/ics.rs"]
+mod ics;
+#[allow(dead_code)]
 #[path = "../../../src/auth/passwords.rs"]
 mod passwords;
 #[allow(dead_code)]
@@ -48,6 +51,9 @@ mod predictions;
 #[allow(dead_code)]
 #[path = "../../../src/push/mod.rs"]
 mod push;
+#[allow(dead_code)]
+#[path = "../../../src/game/ranking.rs"]
+mod ranking;
 #[allow(dead_code)]
 #[path = "../../../src/game/rules.rs"]
 mod rules;
@@ -131,6 +137,9 @@ async fn site(db: &Db, request: &Request) -> Answer {
                 http::problem(500, &format!("Something went wrong: {e}"))
             }
         },
+        path if path.starts_with("/calendar/") => {
+            calendar_api::file(db, &path["/calendar/".len()..]).await
+        }
         "/" | "/index.html" | "/password" => pages::page("/index.html", request),
         "/wrapped" | "/wrapped/" => pages::page("/wrapped.html", request),
         path => pages::asset(path),
@@ -175,6 +184,10 @@ async fn api(db: &Db, site: &Site, request: &Request) -> Result<Answer, DbError>
     }
     match route {
         ("GET", "/api/calendar") => return calendar_api::for_friends(db).await,
+        ("GET", "/api/calendar/link") => {
+            let name_key = account.map(|a| a.name_key).unwrap_or_default();
+            return Ok(http::shown(ics::link(db, &name_key).await));
+        }
         ("GET", "/api/account") => {
             return Ok(http::json(json!({ "account": account.map(|a| a.view()) })));
         }
@@ -202,6 +215,17 @@ async fn api(db: &Db, site: &Site, request: &Request) -> Result<Answer, DbError>
         ("POST", "/api/account/gift") => return points::gift(db, site, &account, &body).await,
         ("GET", "/api/accounts/names") => return points::names(db, &account).await,
         ("POST", "/api/account/notices") => return points::take_notices(db, &account).await,
+        ("GET", "/api/ranking") => {
+            let (now, minutes) = (date::unix_now(), site.minutes_from_utc());
+            let ranking = ranking::show(db, &account.name_key, now, minutes).await;
+            return Ok(http::shown(ranking));
+        }
+        ("POST", "/api/ranking") => {
+            return Ok(match body["hidden"].as_bool() {
+                Some(hidden) => http::done(ranking::hide(db, &account.name_key, hidden).await),
+                None => http::problem(400, "That request isn't valid."),
+            });
+        }
         ("GET", "/api/predictions") => return points::predictions(db, &account).await,
         _ => {}
     }

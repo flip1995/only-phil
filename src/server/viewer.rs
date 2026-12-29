@@ -34,6 +34,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/wrapped", get(wrapped))
         .route("/api/calendar", get(calendar))
         .route("/api/calendar/mine", get(my_calendar).post(set_my_calendar))
+        .route("/api/calendar/link", get(calendar_link))
+        .route("/calendar/{file}", get(calendar_file))
         .route("/api/push", get(push_info).post(push_subscribe))
         .route("/api/push/choices", post(push_choose))
         .route("/api/push/off", post(push_off))
@@ -44,6 +46,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/account/logout", post(account_logout))
         .route("/api/account/opt-out", post(set_opt_out))
         .route("/api/account/gift", post(gift))
+        .route("/api/ranking", get(ranking).post(hide_from_ranking))
         .route("/api/accounts/names", get(account_names))
         .route("/api/account/notices", post(take_notices))
         .route("/api/password-link", post(password_link))
@@ -264,6 +267,35 @@ async fn set_my_calendar(
             done(crate::calendar::set_mine(&state.game.db(), &user, &req).await)
         }
         Err(response) => response,
+    }
+}
+
+/// The address for calendar apps: the friend's own, or everybody's.
+async fn calendar_link(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !is_logged_in(&state, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let user = account_of(&state, &headers).unwrap_or_default();
+    let user = crate::game::accounts::fold(&user);
+    match crate::ics::link(&state.game.db(), &user).await {
+        Ok(link) => Json(link).into_response(),
+        Err(e) => fail(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
+    }
+}
+
+/// For calendar apps: they can't log in.
+async fn calendar_file(State(state): State<AppState>, Path(file): Path<String>) -> Response {
+    let zone = jiff::tz::TimeZone::system();
+    match crate::ics::file(&state.game.db(), &file, Some(zone)).await {
+        Ok(Some(calendar)) => {
+            let kind = (header::CONTENT_TYPE, "text/calendar; charset=utf-8");
+            ([kind, (header::CACHE_CONTROL, "no-cache")], calendar).into_response()
+        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => {
+            tracing::warn!("calendar link: {e}");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
     }
 }
 
@@ -850,6 +882,39 @@ async fn gift(
     match state.game.gift(&user, &req.to, req.amount, &req.message) {
         Ok(points) => Json(json!({ "points": points })).into_response(),
         Err(message) => fail(StatusCode::BAD_REQUEST, &message),
+    }
+}
+
+/// Who got the most points this month (needs an account).
+async fn ranking(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let user = match require_account(&state, &headers) {
+        Ok(user) => crate::game::accounts::fold(&user),
+        Err(response) => return response,
+    };
+    let now = crate::net::date::unix_now();
+    let minutes = crate::platform::utc_offset_minutes().into();
+    match crate::game::ranking::show(&state.game.db(), &user, now, minutes).await {
+        Ok(ranking) => Json(ranking).into_response(),
+        Err(e) => fail(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct Hide {
+    hidden: bool,
+}
+
+async fn hide_from_ranking(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<Hide>,
+) -> Response {
+    match require_account(&state, &headers) {
+        Ok(user) => {
+            let user = crate::game::accounts::fold(&user);
+            done(crate::game::ranking::hide(&state.game.db(), &user, req.hidden).await)
+        }
+        Err(response) => response,
     }
 }
 

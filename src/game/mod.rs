@@ -21,6 +21,7 @@
 
 pub mod accounts;
 pub mod predictions;
+pub mod ranking;
 mod rules;
 
 pub use predictions::{AdminPrediction, PredictionView};
@@ -359,6 +360,12 @@ impl Game {
         }
     }
 
+    /// For the monthly ranking.
+    fn count(&self, at: u64, points: &[(String, i64)]) {
+        let (_, tz) = Self::line_time();
+        self.db().push(ranking::count(at, tz.into(), points));
+    }
+
     fn line_time() -> (i64, i32) {
         wrapped::now()
     }
@@ -520,6 +527,7 @@ impl Game {
         let mut state = self.state.lock().unwrap();
         let (ts, tz) = Self::line_time();
         let mut lines = Vec::new();
+        let mut counted = Vec::new();
         let names: HashSet<String> = watching.iter().map(|n| fold(n)).collect();
         for key in names {
             let Some(name) = state.accounts.find(&key).map(|a| a.username.clone()) else {
@@ -536,6 +544,7 @@ impl Game {
                 if let Some(account) = state.accounts.find_mut(&name) {
                     account.points += earned;
                 }
+                counted.push((name.clone(), earned as i64));
                 lines.push(Line::Pts {
                     ts,
                     tz,
@@ -549,6 +558,7 @@ impl Game {
         }
         self.save_accounts(&mut state);
         drop(state);
+        self.count(ts as u64, &counted);
         self.changed(Vec::new(), lines);
     }
 
@@ -853,10 +863,15 @@ impl Game {
                 .find(|p| p.user == b.user)
                 .map_or(0, |p| p.got)
         });
+        let lost_and_won: Vec<_> = predictions::refund_deltas(&prediction.bets, &payouts)
+            .into_iter()
+            .map(|(user, back)| (user, -back))
+            .collect();
         Self::credit(&mut state, &payouts);
         self.save_predictions(&mut state);
         self.save_accounts(&mut state);
         drop(state);
+        self.count(now(), &lost_and_won);
         tracing::info!(id, %answer, "prediction resolved");
         self.changed(notices, vec![line]);
         Ok(())
@@ -915,6 +930,7 @@ impl Game {
         }
         let deltas = predictions::refund_deltas(&prediction.bets, &prediction.payouts);
         prediction.state = State::Refunded;
+        let ended = prediction.ended.unwrap_or_else(now);
         let question = prediction.question.clone();
         let line = Self::pred_line(prediction, |b| b.amount);
         let mut shortfalls = Vec::new();
@@ -938,6 +954,8 @@ impl Game {
         self.save_predictions(&mut state);
         self.save_accounts(&mut state);
         drop(state);
+        // Out of the month it was in.
+        self.count(ended, &deltas);
         let notices = deltas
             .into_iter()
             .map(|(user, _)| Notice {
@@ -1729,9 +1747,68 @@ mod tests {
         assert_eq!(points(&game, "Anna"), 0);
     }
 
+    /// Place, name and points in this month's ranking.
+    async fn ranked(db: &Db, me: &str) -> Vec<(u64, String, i64)> {
+        let shown = ranking::show(db, me, now(), Game::line_time().1.into());
+        let shown = shown.await.unwrap();
+        let friends = shown["friends"].as_array().unwrap().iter();
+        friends
+            .map(|f| {
+                let name = f["name"].as_str().unwrap().into();
+                (
+                    f["place"].as_u64().unwrap(),
+                    name,
+                    f["points"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_ranking_counts_watching_but_no_gifts() {
+        let (game, db) = game().await;
+        for name in ["Max", "Anna", "Jonas"] {
+            game.create_account(name, "pass1").unwrap();
+        }
+        let all: HashSet<String> = ["Max".to_owned(), "Anna".to_owned()].into();
+        game.award(&all, award_interval_secs());
+        game.award(&["Max".to_owned()].into(), award_interval_secs());
+        game.gift("Max", "Jonas", 100, "").unwrap();
+        give(&game, "Anna", 1000);
+        assert_eq!(
+            ranked(&db, "anna").await,
+            [(1, "Max".into(), 200), (2, "Anna".into(), 100)]
+        );
+        ranking::hide(&db, "max", true).await.unwrap();
+        ranking::hide(&db, "max", true).await.unwrap();
+        assert_eq!(ranked(&db, "max").await, [(1, "Anna".into(), 100)]);
+        let shown = ranking::show(&db, "max", now(), 0).await.unwrap();
+        assert_eq!(shown["hidden"], true);
+        ranking::hide(&db, "max", false).await.unwrap();
+
+        // 2030-01-31 and 2030-02-01: the winners, and a new start.
+        let (january, february) = (1_896_048_000, 1_896_134_400);
+        let same = [("Max".to_owned(), 50), ("Anna".to_owned(), 50)];
+        db.push(ranking::count(january, 0, &same));
+        let shown = ranking::show(&db, "max", january, 0).await.unwrap();
+        assert_eq!(shown["month"], "2030-01");
+        assert_eq!(shown["friends"][1]["place"], 1, "a tie");
+        assert!(shown["last"].is_null());
+        let shown = ranking::show(&db, "max", february, 0).await.unwrap();
+        assert_eq!(shown["friends"], serde_json::json!([]));
+        let last =
+            serde_json::json!({ "month": "2030-01", "names": ["Anna", "Max"], "points": 50 });
+        assert_eq!(shown["last"], last);
+
+        // A new account with an old name starts at 0.
+        game.delete("Max").unwrap();
+        game.create_account("Max", "pass1").unwrap();
+        assert_eq!(ranked(&db, "max").await, [(1, "Anna".into(), 100)]);
+    }
+
     #[tokio::test]
     async fn bets_resolve_and_refund() {
-        let (game, _db) = game().await;
+        let (game, db) = game().await;
         for name in ["Max", "Anna", "Jonas"] {
             game.create_account(name, "pass1").unwrap();
             give(&game, name, 1000);
@@ -1769,6 +1846,14 @@ mod tests {
         assert_eq!(points(&game, "Jonas"), 900 + 175);
         assert_eq!(points(&game, "Anna"), 700);
         assert!(game.resolve(&Actor::Phil, id, 1).is_err(), "only once");
+        assert_eq!(
+            ranked(&db, "max").await,
+            [
+                (1, "Max".into(), 225),
+                (2, "Jonas".into(), 75),
+                (3, "Anna".into(), -300)
+            ]
+        );
         // Max spent most of his winnings: the refund stops at 0.
         give(&game, "Max", 100);
         game.refund(id).unwrap();
@@ -1785,6 +1870,7 @@ mod tests {
             }]
         );
         assert!(game.refund(id).is_err(), "only once");
+        assert!(ranked(&db, "max").await.iter().all(|r| r.2 == 0));
     }
 
     #[tokio::test]

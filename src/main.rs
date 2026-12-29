@@ -16,6 +16,7 @@ mod config;
 mod db;
 mod game;
 mod hosted;
+mod ics;
 mod media;
 mod net;
 mod platform;

@@ -76,43 +76,53 @@ pub const OWN: &str = "own";
 /// Follows the league of a game that is only in the friend's own calendar.
 const NOT_STREAMED: &str = ", not streamed by Phil";
 
-/// When an entry starts between `from` (not included) and `to`, if it does.
-pub fn starts(entry: &Entry, from: u64, to: u64, phils: &TimeZone) -> Option<u64> {
+/// When an entry starts between `from` (not included) and `to`, in order.
+pub fn starts(entry: &Entry, from: u64, to: u64, phils: &TimeZone) -> Vec<u64> {
+    all_starts(entry, from, to, phils).unwrap_or_default()
+}
+
+/// None: a date or time that can't be read.
+fn all_starts(entry: &Entry, from: u64, to: u64, phils: &TimeZone) -> Option<Vec<u64>> {
     let zone = TimeZone::get(&entry.zone).unwrap_or_else(|_| phils.clone());
     let first: Date = entry.day.parse().ok()?;
     let time: Time = entry.time.parse().ok()?;
     let until: Option<Date> = entry.until.parse().ok();
-    let today = zone.to_datetime(Timestamp::from_second(from as i64).ok()?);
-    // The next half hour can reach into tomorrow; a skipped hour can move a
-    // time of yesterday into today.
-    let day = today.date().yesterday().ok()?;
-    day.series(jiff::Span::new().days(1))
-        .take(3)
-        .find_map(|day| {
-            let happens = match entry.repeat.as_str() {
-                "" => day == first,
-                repeat => {
-                    day >= first
-                        && until.is_none_or(|u| day <= u)
-                        && (repeat == "daily" || day.weekday() == first.weekday())
-                }
-            };
-            let at = zone.to_timestamp(day.to_datetime(time)).ok()?.as_second() as u64;
-            (happens && at > from && at <= to).then_some(at)
+    let day_at = |unix: u64| {
+        let at = Timestamp::from_second(unix as i64).ok()?;
+        Some(zone.to_datetime(at).date())
+    };
+    // A skipped hour can move a time of the day before into the first day.
+    let day = day_at(from)?.yesterday().ok()?;
+    let last = day_at(to)?;
+    let starts = day
+        .series(jiff::Span::new().days(1))
+        .take_while(|day| *day <= last)
+        .filter(|day| match entry.repeat.as_str() {
+            "" => *day == first,
+            repeat => {
+                *day >= first
+                    && until.is_none_or(|u| *day <= u)
+                    && (repeat == "daily" || day.weekday() == first.weekday())
+            }
         })
+        .filter_map(|day| {
+            let at = zone.to_timestamp(day.to_datetime(time)).ok()?;
+            Some(at.as_second() as u64)
+        });
+    Some(starts.filter(|&at| at > from && at <= to).collect())
 }
 
-/// What starts in the next [`LEAD`] seconds and is wanted, in order. `zone`:
+/// What starts after `now` and until `to` and is wanted, in order. `zone`:
 /// Phil's, for the stream-free days.
 pub fn soon(
     entries: &[Entry],
     games: &[Game],
     free_days: &[String],
     now: u64,
+    to: u64,
     zone: &TimeZone,
     wants: &Wants,
 ) -> Vec<Item> {
-    let to = now + LEAD;
     let is_free = |start: u64| {
         let day = Timestamp::from_second(start as i64)
             .map(|t| zone.to_datetime(t).date().to_string())
@@ -158,14 +168,14 @@ pub fn soon(
         items.push(item(g, title, detail, *streamed));
     }
     if wants.reminders && !wants.muted.iter().any(|m| m == OWN) {
-        items.extend(entries.iter().filter_map(|e| {
-            let start = starts(e, now, to, zone).filter(|&at| !is_free(at))?;
-            Some(Item {
+        for e in entries {
+            let starts = starts(e, now, to, zone).into_iter();
+            items.extend(starts.filter(|&at| !is_free(at)).map(|start| Item {
                 start,
                 title: e.title.clone(),
                 detail: e.category.clone(),
-            })
-        }));
+            }));
+        }
     }
     items.sort();
     items
@@ -232,7 +242,15 @@ mod tests {
                     games: Picks::new(),
                 },
             };
-            let items = soon(&entries, &games, &free, unix(&case["now"]), &zone, &wants);
+            let items = soon(
+                &entries,
+                &games,
+                &free,
+                unix(&case["now"]),
+                unix(&case["now"]) + LEAD,
+                &zone,
+                &wants,
+            );
             let got: Vec<Value> = items
                 .iter()
                 .map(|i| {

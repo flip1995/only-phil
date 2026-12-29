@@ -13,6 +13,12 @@ one, **Start prediction** is off, and when the last stream stops, betting
 closes on every open prediction (you can still resolve or cancel them any
 time).
 
+## Ranking
+
+Friends with an account see a monthly ranking in their Account menu: the points
+from watching and predictions, without gifts and what you **Give**. A refunded
+prediction no longer counts. Everybody can take themselves out of it.
+
 ## Managing friends' accounts
 
 Friends can also buy a prediction for 1,000 ★ and resolve or cancel it

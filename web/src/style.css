@@ -243,6 +243,24 @@ select:focus {
   margin: 0;
 }
 
+.ranking td {
+  padding: 4px 8px;
+}
+
+.ranking td:nth-child(2) {
+  width: 100%;
+}
+
+.ranking td:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ranking .me {
+  font-weight: 600;
+  color: #00aff0;
+}
+
 .account-points strong {
   font-size: 1.4em;
   color: #00aff0;

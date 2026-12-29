@@ -4,6 +4,7 @@
 // The server pushes the account and the running predictions over the viewer
 // WebSocket; actions go to /api/account/… and /api/predictions/….
 
+import { dialog } from "./dialog";
 import { post } from "./login";
 
 export type AccountView = {
@@ -28,6 +29,18 @@ export type PredictionView = {
   mine: { answer: number; amount: number } | null;
   manage: boolean;
 };
+
+type Ranking = {
+  /** YYYY-MM. */
+  month: string;
+  friends: { place: number; name: string; points: number; me: boolean }[];
+  last: { month: string; names: string[]; points: number } | null;
+  /** This friend isn't in it. */
+  hidden: boolean;
+};
+
+const monthText = (month: string) =>
+  new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 
 const COLLAPSED_KEY = "only-phil.predictions.collapsed";
 const MAX_ANSWERS = 6;
@@ -210,6 +223,11 @@ export class GameUi {
       this.menu.open = false;
       this.openGiftDialog(a);
     });
+    const ranking = el("button", { title: "Who collected the most points this month" }, "Ranking");
+    ranking.addEventListener("click", () => {
+      this.menu.open = false;
+      this.openRanking();
+    });
     const logout = el("button", {}, "Log out");
     logout.addEventListener("click", async () => {
       await post("/api/account/logout").catch(() => undefined);
@@ -220,6 +238,7 @@ export class GameUi {
         el("div", { className: "account-points" }, el("strong", {}, stars(a.points)), el("span", { className: "hint" }, ` · ${a.username}`)),
         el("p", { className: "hint" }, "Phil's PC is off: points and predictions wait for the next stream."),
         gift,
+        ranking,
         logout,
       ];
     }
@@ -231,6 +250,7 @@ export class GameUi {
       ...(a.opted_out ? [] : [ask]),
       ...(!a.can_buy && !a.opted_out ? [el("p", { className: "hint" }, this.buyHint(a))] : []),
       gift,
+      ranking,
       logout,
     ];
   }
@@ -306,6 +326,34 @@ export class GameUi {
     });
     document.body.append(dialog);
     question.focus();
+  }
+
+  // ---------- Ranking ----------
+
+  private async openRanking() {
+    let ranking: Ranking;
+    try {
+      const response = await fetch("/api/ranking");
+      if (!response.ok) throw new Error();
+      ranking = await response.json();
+    } catch {
+      return this.notice("The ranking isn't available right now.");
+    }
+    const { month, friends, last, hidden } = ranking;
+    const rows = friends.map((f) =>
+      el("tr", { className: f.me ? "me" : "" }, el("td", {}, `${f.place}.`), el("td", {}, f.name), el("td", {}, stars(f.points))),
+    );
+    const show = el("input", { type: "checkbox", checked: !hidden });
+    dialog(
+      `Ranking: ${monthText(month)}`,
+      [
+        rows.length ? el("table", { className: "ranking" }, el("tbody", {}, ...rows)) : el("p", { className: "hint" }, "Nobody has points this month yet."),
+        ...(last ? [el("p", {}, `🏆 ${monthText(last.month)}: ${last.names.join(", ")} with ${stars(last.points)}`)] : []),
+        el("p", { className: "hint" }, "Points from watching and predictions count, lost bets too. Gifts don't."),
+        el("label", { className: "cal-check" }, show, "Show me in the ranking"),
+      ],
+      () => post("/api/ranking", { hidden: !show.checked }),
+    );
   }
 
   // ---------- Gift points ----------

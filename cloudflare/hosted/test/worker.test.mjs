@@ -1141,6 +1141,80 @@ test("calendar: a friend's own calendar", async () => {
   }
 });
 
+test("calendar: links for calendar apps, without a login", async () => {
+  const { mf, pc, cal, call } = await calendarSetup();
+  try {
+    pc.sports = sportsDbWith([event(1, seconds() + 3600), event(2, seconds() + 3600), event(3, seconds() + 7200)]);
+    await cal("/leagues/77/sync", {});
+    await cal("/leagues/77", { teams: ["", "Home 3"] });
+    const link = "/api/calendar/link";
+    const app = browser(mf);
+    assert.equal((await app.call(link)).status, 401);
+    const guest = (await (await loggedIn(mf)).call(link)).json;
+    assert.match(guest.path, /^\/calendar\/[0-9a-f]{64}\.ics$/);
+    assert.equal(guest.own, false);
+    const b = await friend(mf, "Max");
+    assert.deepEqual((await b.call(link)).json, guest, "one for everybody");
+
+    const read = async (path) => {
+      const r = await mf.dispatchFetch(SITE + path);
+      assert.deepEqual([r.status, r.headers.get("content-type")], [200, "text/calendar; charset=utf-8"]);
+      return [...(await r.text()).matchAll(/^SUMMARY:(.*)\r$/gm)].map((m) => m[1]);
+    };
+    const all = await read(guest.path);
+    assert.equal(all.length, 2);
+    assert.equal(all[0], "Some League conference");
+    await b.call("/api/calendar/mine", { streams: false, picks: { 77: ["Home 1"] } });
+    const own = (await b.call(link)).json;
+    assert.equal(own.own, true);
+    assert.equal((await read(own.path)).length, 1);
+    assert.deepEqual(await read(guest.path), all);
+    for (const bad of ["/calendar/", "/calendar/x.ics", guest.path.replace(".ics", "")]) {
+      assert.equal((await mf.dispatchFetch(SITE + bad)).status, 404, bad);
+    }
+
+    // Gone with the account.
+    assert.equal((await call("/admin/api/users/Max", { method: "DELETE" })).status, 200);
+    assert.equal((await mf.dispatchFetch(SITE + own.path)).status, 404);
+    assert.deepEqual(await read(guest.path), all);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test("the monthly ranking", async () => {
+  const { mf, db } = await setup();
+  try {
+    assert.equal((await (await loggedIn(mf)).call("/api/ranking")).status, 401, "needs an account");
+    const max = await friend(mf, "Max");
+    const anna = await friend(mf, "Anna");
+    const month = (await max.call("/api/ranking")).json.month;
+    const [year, number] = month.split("-").map(Number);
+    const last = new Date(Date.UTC(year, number - 2, 1)).toISOString().slice(0, 7);
+    for (const row of [[month, "max", -50], [month, "anna", 300], [last, "max", 100], ["2020-01", "anna", 9999]]) {
+      await db.prepare("INSERT INTO monthly_points (month, name_key, points) VALUES (?1, ?2, ?3)").bind(...row).run();
+    }
+    assert.deepEqual((await max.call("/api/ranking")).json, {
+      month,
+      friends: [
+        { place: 1, name: "Anna", points: 300, me: false },
+        { place: 2, name: "Max", points: -50, me: true },
+      ],
+      last: { month: last, names: ["Max"], points: 100 },
+      hidden: false,
+    });
+    assert.equal((await max.call("/api/ranking", {})).status, 400);
+    assert.equal((await max.call("/api/ranking", { hidden: true })).status, 200);
+    const seen = (await anna.call("/api/ranking")).json;
+    assert.deepEqual([seen.friends.map((f) => f.name), seen.last, seen.hidden], [["Anna"], null, false]);
+    assert.equal((await max.call("/api/ranking")).json.hidden, true);
+    await max.call("/api/ranking", { hidden: false });
+    assert.equal((await anna.call("/api/ranking")).json.friends.length, 2);
+  } finally {
+    await mf.dispose();
+  }
+});
+
 test("calendar: the PC's requests need a one-time ticket", async () => {
   const { mf, db, pc } = await calendarSetup();
   try {
