@@ -9,6 +9,9 @@ use crate::db::{Db, DbError, Row, Stmt, int, text};
 use crate::net::date::Date;
 use crate::sql;
 
+/// Friends see this many, and themselves.
+const TOP: usize = 5;
+
 /// The month (YYYY-MM) at `now` where the clock is `minutes` from UTC, and
 /// the one before.
 fn months(now: u64, minutes: i64) -> (String, String) {
@@ -43,7 +46,8 @@ pub fn count(at: u64, minutes: i64, points: &[(String, i64)]) -> Vec<Stmt> {
         .collect()
 }
 
-/// This month's ranking and last month's winners, for the friend `me`.
+/// This month's best and last month's winners, for the friend `me`, who is
+/// always in it (`gap`: with others left out before).
 /// Friends who hide themselves aren't in it.
 pub async fn show(db: &Db, me: &str, now: u64, minutes: i64) -> Result<Value, DbError> {
     let (month, last) = months(now, minutes);
@@ -58,7 +62,11 @@ pub async fn show(db: &Db, me: &str, now: u64, minutes: i64) -> Result<Value, Db
                 month,
                 last
             ),
-            sql!("SELECT 1 AS n FROM ranking_hidden WHERE name_key = ?1", me),
+            sql!(
+                "SELECT username, name_key IN (SELECT name_key FROM ranking_hidden) AS hidden \
+                 FROM accounts WHERE name_key = ?1",
+                me
+            ),
         ])
         .await?;
     let of = |month: &str| -> Vec<&Row> {
@@ -66,17 +74,37 @@ pub async fn show(db: &Db, me: &str, now: u64, minutes: i64) -> Result<Value, Db
         rows.filter(|r| text(r, "month") == month).collect()
     };
     let (current, before) = (of(&month), of(&last));
-    let friends: Vec<Value> = current
+    let account = rows[1].first();
+    let hidden = account.is_some_and(|r| int(r, "hidden") != 0);
+    let mut all: Vec<(String, i64, bool)> = current
         .iter()
         .map(|r| {
-            let points = int(r, "points");
+            let is_me = text(r, "name_key") == me;
+            (text(r, "username"), int(r, "points"), is_me)
+        })
+        .collect();
+    // Without points, but there is a ranking to be in.
+    if let Some(account) = account
+        && !hidden
+        && !all.is_empty()
+        && !all.iter().any(|(_, _, is_me)| *is_me)
+    {
+        all.push((text(account, "username"), 0, true));
+        all.sort_by_key(|(_, points, _)| -points);
+    }
+    let friends: Vec<Value> = all
+        .iter()
+        .enumerate()
+        .filter(|(i, (_, _, is_me))| *i < TOP || *is_me)
+        .map(|(i, (name, points, is_me))| {
             // The same points: the same place.
-            let ahead = current.iter().filter(|o| int(o, "points") > points);
+            let ahead = all.iter().filter(|(_, other, _)| other > points);
             json!({
                 "place": ahead.count() + 1,
-                "name": text(r, "username"),
+                "name": name,
                 "points": points,
-                "me": text(r, "name_key") == me,
+                "me": is_me,
+                "gap": i > TOP,
             })
         })
         .collect();
@@ -87,7 +115,7 @@ pub async fn show(db: &Db, me: &str, now: u64, minutes: i64) -> Result<Value, Db
         "month": month,
         "friends": friends,
         "last": (most > 0).then(|| json!({ "month": last, "names": winners, "points": most })),
-        "hidden": !rows[1].is_empty(),
+        "hidden": hidden,
     }))
 }
 

@@ -33,7 +33,8 @@ export type PredictionView = {
 type Ranking = {
   /** YYYY-MM. */
   month: string;
-  friends: { place: number; name: string; points: number; me: boolean }[];
+  /** The best, and this friend; `gap`: others before are left out. */
+  friends: { place: number; name: string; points: number; me: boolean; gap: boolean }[];
   last: { month: string; names: string[]; points: number } | null;
   /** This friend isn't in it. */
   hidden: boolean;
@@ -340,9 +341,16 @@ export class GameUi {
       return this.notice("The ranking isn't available right now.");
     }
     const { month, friends, last, hidden } = ranking;
-    const rows = friends.map((f) =>
-      el("tr", { className: f.me ? "me" : "" }, el("td", {}, `${f.place}.`), el("td", {}, f.name), el("td", {}, stars(f.points))),
-    );
+    const rows = friends.flatMap((f) => [
+      ...(f.gap ? [el("tr", {}, el("td", {}, "…"))] : []),
+      el(
+        "tr",
+        { className: f.me ? "me" : "" },
+        el("td", {}, `${f.place}.`),
+        el("td", {}, f.me ? `${f.name} (you)` : f.name),
+        el("td", {}, stars(f.points)),
+      ),
+    ]);
     const show = el("input", { type: "checkbox", checked: !hidden });
     dialog(
       `Ranking: ${monthText(month)}`,

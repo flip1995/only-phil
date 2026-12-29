@@ -1200,8 +1200,8 @@ test("the monthly ranking", async () => {
     assert.deepEqual((await max.call("/api/ranking")).json, {
       month,
       friends: [
-        { place: 1, name: "Anna", points: 300, me: false },
-        { place: 2, name: "Max", points: -50, me: true },
+        { place: 1, name: "Anna", points: 300, me: false, gap: false },
+        { place: 2, name: "Max", points: -50, me: true, gap: false },
       ],
       last: { month: last, names: ["Max"], points: 100 },
       hidden: false,

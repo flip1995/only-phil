@@ -1803,7 +1803,52 @@ mod tests {
         // A new account with an old name starts at 0.
         game.delete("Max").unwrap();
         game.create_account("Max", "pass1").unwrap();
-        assert_eq!(ranked(&db, "max").await, [(1, "Anna".into(), 100)]);
+        let both = [(1, "Anna".into(), 100), (2, "Max".into(), 0)];
+        assert_eq!(ranked(&db, "max").await, both);
+    }
+
+    #[tokio::test]
+    async fn the_ranking_has_the_best_and_oneself() {
+        let (game, db) = game().await;
+        let names: Vec<String> = (1..=8).map(|i| format!("Friend {i}")).collect();
+        for name in &names {
+            game.create_account(name, "pass1").unwrap();
+        }
+        // Friend 1 has the most, 7 lost some, 8 has none.
+        let mut points: Vec<(String, i64)> = names[..6]
+            .iter()
+            .cloned()
+            .zip((1..=6).map(|i| 700 - 100 * i))
+            .collect();
+        points.push((names[6].clone(), -50));
+        let at = 1_896_048_000;
+        db.push(ranking::count(at, 0, &points));
+        let lines = async |me: &str| -> Vec<String> {
+            let shown = ranking::show(&db, me, at, 0).await.unwrap();
+            let friends = shown["friends"].as_array().unwrap().iter();
+            friends
+                .map(|f| {
+                    let gap = if f["gap"] == true { "… " } else { "" };
+                    let me = if f["me"] == true { " me" } else { "" };
+                    format!(
+                        "{gap}{} {} {}{me}",
+                        f["place"],
+                        f["name"].as_str().unwrap(),
+                        f["points"]
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(lines("friend 2").await.len(), 5);
+        assert_eq!(lines("friend 2").await[1], "2 Friend 2 500 me");
+        assert_eq!(
+            lines("friend 6").await[4..],
+            ["5 Friend 5 200", "6 Friend 6 100 me"]
+        );
+        assert_eq!(lines("friend 8").await[5..], ["… 7 Friend 8 0 me"]);
+        assert_eq!(lines("friend 7").await[5..], ["… 7 Friend 7 -50 me"]);
+        ranking::hide(&db, "friend 8", true).await.unwrap();
+        assert_eq!(lines("friend 8").await.len(), 5);
     }
 
     #[tokio::test]
