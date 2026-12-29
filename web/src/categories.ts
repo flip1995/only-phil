@@ -63,12 +63,34 @@ export function categoryCombo(input: HTMLInputElement, categories: Categories, o
         : [el("li", { className: "combo-empty" }, text ? "New category." : "No categories yet: type one.")]),
     );
     list.hidden = false;
+    place();
     highlight(-1);
+    addEventListener("scroll", place, true);
+    addEventListener("resize", place);
+  };
+  /** Over everything else, so a dialog around it doesn't cut it off: below
+   * the field, or above it where there is more room. */
+  const place = () => {
+    if (!input.isConnected) return close();
+    const { left, top, bottom, width } = input.getBoundingClientRect();
+    const [above, below] = [top - 12, innerHeight - bottom - 12];
+    const up = below < 160 && above > below;
+    Object.assign(list.style, {
+      left: `${left}px`,
+      width: `${width}px`,
+      top: up ? "auto" : `${bottom + 4}px`,
+      bottom: up ? `${innerHeight - top + 4}px` : "auto",
+      maxHeight: `${Math.min(220, up ? above : below)}px`,
+    });
   };
   const close = () => {
     list.hidden = true;
+    removeEventListener("scroll", place, true);
+    removeEventListener("resize", place);
     active = -1;
   };
+  // Its scroll bar must not take the focus: that would close it.
+  list.addEventListener("mousedown", (e) => e.preventDefault());
   toggle.addEventListener("mousedown", (e) => {
     e.preventDefault();
     if (list.hidden) {

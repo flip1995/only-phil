@@ -179,7 +179,7 @@ export class CalendarSection {
     const { entry, games } = item;
     const game = item.game ?? games?.[0];
     const open = el("button", { type: "button", className: `${node.className} cal-open` }, ...node.childNodes);
-    if (game?.hidden) {
+    if (game?.hidden || entry?.hidden) {
       open.classList.add("off");
       open.append(el("small", { className: "cal-status" }, "hidden"));
     } else if (games ? games.some(edited) : game && edited(game)) {
@@ -207,6 +207,7 @@ export class CalendarSection {
               repeats[e.repeat],
               e.until && `until ${longDay(e.until)}`,
               e.zone !== localZone() && e.zone,
+              e.hidden && "hidden",
             ]
               .filter(Boolean)
               .join(" · "),
@@ -218,19 +219,27 @@ export class CalendarSection {
     this.entries.replaceChildren(...(rows.length ? [el("h3", {}, "Your entries"), ...rows] : []));
   }
 
-  private editEntry(entry?: Entry) {
-    const title = el("input", { type: "text", required: true, maxLength: 80, value: entry?.title ?? "", placeholder: "e.g. Movie night" });
-    const day = dateField(entry?.day ?? dayAt(Date.now()), true);
-    const time = timeField(entry?.time ?? "20:00", true);
-    const category = el("input", { type: "text", maxLength: 60, value: entry?.category ?? "", placeholder: "optional, e.g. NFL" });
+  /** One dialog for own entries and found games; `fixed`: a game's category and repeat. */
+  private edit(
+    heading: string,
+    hint: string,
+    values: { title: string; day: string; time: string; category: string; repeat: Entry["repeat"]; until: string; hidden: boolean },
+    fixed: boolean,
+    save: (values: { title: string; day: string; time: string; category: string; repeat: string; until: string; hidden: boolean }) => Promise<unknown>,
+    more: { label?: string; act: () => Promise<unknown> }[],
+  ) {
+    const title = el("input", { type: "text", required: !fixed, maxLength: 80, value: values.title, placeholder: "e.g. Movie night" });
+    const day = dateField(values.day, true);
+    const time = timeField(values.time, !fixed);
+    const category = el("input", { type: "text", maxLength: 60, value: values.category, placeholder: "optional, e.g. NFL", disabled: fixed });
     const repeat = el(
       "select",
-      {},
+      { disabled: fixed },
       ...([["", "Never"], ["daily", "Every day"], ["weekly", "Every week"]] as const).map(([value, label]) =>
-        el("option", { value, selected: value === (entry?.repeat ?? "") }, label),
+        el("option", { value, selected: value === values.repeat }, label),
       ),
     );
-    const until = dateField(entry?.until ?? "");
+    const until = dateField(values.until);
     const untilField = field("Until (empty: no end)", until.element);
     const showUntil = () => {
       untilField.hidden = !repeat.value;
@@ -239,27 +248,41 @@ export class CalendarSection {
     };
     repeat.addEventListener("change", showUntil);
     showUntil();
-    const zone = entry?.zone ?? localZone();
-    const path = entry ? `/entries/${entry.id}` : "/entries";
+    const hidden = el("input", { type: "checkbox", checked: values.hidden });
     dialog(
-      entry ? "Change entry" : "New entry",
+      heading,
       [
+        ...(hint ? [el("p", { className: "hint" }, hint)] : []),
         field("Title", title),
         el("div", { className: "row" }, field("Day", day.element), field("Time", time.element)),
-        ...(zone === localZone() ? [] : [el("p", { className: "hint" }, `Day and time are in the time zone ${zone}.`)]),
-        field("Category", categoryCombo(category, this.categories)),
+        field("Category", fixed ? category : categoryCombo(category, this.categories)),
         el("div", { className: "row" }, field("Repeat", repeat), untilField),
+        el("label", { className: "cal-check" }, hidden, "Hide it from the calendar"),
       ],
       () =>
-        this.change("POST", path, {
-          title: title.value,
-          category: category.value,
+        save({
+          title: title.value.trim(),
           day: day.value(),
           time: time.value(),
-          zone,
+          category: category.value,
           repeat: repeat.value,
           until: repeat.value ? until.value() : "",
+          hidden: hidden.checked,
         }),
+      more,
+    );
+  }
+
+  private editEntry(entry?: Entry) {
+    const zone = entry?.zone ?? localZone();
+    const path = entry ? `/entries/${entry.id}` : "/entries";
+    const { title = "", day = dayAt(Date.now()), time = "20:00", category = "", repeat = "", until = "" } = entry ?? {};
+    this.edit(
+      entry ? "Change entry" : "New entry",
+      zone === localZone() ? "" : `Day and time are in the time zone ${zone}.`,
+      { title, day, time, category, repeat, until, hidden: !!entry?.hidden },
+      false,
+      (values) => this.change("POST", path, { ...values, zone }),
       entry ? [{ act: () => this.change("DELETE", path) }] : [],
     );
   }
@@ -305,28 +328,25 @@ export class CalendarSection {
   private editGame(g: FoundGame) {
     const path = `/games/${g.id}`;
     const found = g.found_day ? `${longDay(g.found_day)}, time open` : `${longDay(dayAt(g.found_start * 1000))}, ${timeText(g.found_start * 1000)}`;
-    const title = el("input", { type: "text", maxLength: 80, value: g.title === g.found_title ? "" : g.title, placeholder: g.found_title });
-    const day = dateField(g.day || dayAt(g.start * 1000), true);
-    const time = timeField(g.day ? "" : timeText(g.start * 1000));
-    const start = () => (time.value() ? `${day.value()}T${time.value()}` : "");
-    const before = start();
-    const hidden = el("input", { type: "checkbox", checked: !!g.hidden });
-    // Kept to the second unless touched.
-    const chosen = () => {
-      if (start() === before) return g.start === g.found_start && g.day === g.found_day ? 0 : g.start;
-      const at = Math.floor(new Date(start()).getTime() / 1000) || 0;
+    const day = g.day || dayAt(g.start * 1000);
+    const time = g.day ? "" : timeText(g.start * 1000);
+    // Kept to the second unless touched; 0: as found.
+    const start = (newDay: string, newTime: string) => {
+      if (newTime === time && (newDay === day || !newTime)) return g.start === g.found_start && g.day === g.found_day ? 0 : g.start;
+      const at = newTime ? Math.floor(new Date(`${newDay}T${newTime}`).getTime() / 1000) || 0 : 0;
       return !g.found_day && at === g.found_start ? 0 : at;
     };
-    dialog(
-      g.found_title,
-      [
-        el("p", { className: "hint" }, `${g.league} · found for ${found}${g.status ? ` · ${g.status}` : ""}`),
-        field("Another title", title),
-        field("Category", el("input", { type: "text", value: g.league, disabled: true, title: "The league: it can't be changed" })),
-        el("div", { className: "row" }, field("Day", day.element), field("Time (empty: as found)", time.element)),
-        el("label", { className: "cal-check" }, hidden, "Hide it from the calendar"),
-      ],
-      () => this.change("POST", path, { hidden: hidden.checked, title: title.value, start: chosen() }),
+    this.edit(
+      "Change entry",
+      `Found: ${g.found_title}, ${found}${g.status ? ` · ${g.status}` : ""}. An empty title or time means as found.`,
+      { title: g.title, day, time, category: g.league, repeat: "", until: "", hidden: !!g.hidden },
+      true,
+      (values) =>
+        this.change("POST", path, {
+          hidden: values.hidden,
+          title: values.title === g.found_title ? "" : values.title,
+          start: start(values.day, values.time),
+        }),
       edited(g) ? [{ label: "Undo changes", act: () => this.change("DELETE", path) }] : [],
     );
   }

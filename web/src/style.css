@@ -77,6 +77,12 @@ select {
   padding: 8px 10px;
 }
 
+input:disabled,
+select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 input:focus,
 select:focus {
   outline: 2px solid var(--accent);
@@ -882,12 +888,10 @@ a.button.help {
 }
 
 .combo-list {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
+  /* Placed by categories.ts. */
+  position: fixed;
   z-index: 300;
-  max-height: 220px;
+  box-sizing: border-box;
   overflow-y: auto;
   margin: 0;
   padding: 4px;

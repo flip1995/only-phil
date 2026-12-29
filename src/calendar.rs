@@ -199,7 +199,13 @@ pub struct Entry {
     zone: String,
     repeat: String,
     until: String,
+    /// Only Phil sees it.
+    hidden: bool,
 }
+
+/// Hidden entries that are gone.
+const NO_LONGER_HIDDEN: &str =
+    "DELETE FROM calendar_hidden WHERE entry_id NOT IN (SELECT id FROM calendar_entries)";
 
 impl Entry {
     fn cleaned(mut self) -> Result<Self, String> {
@@ -252,7 +258,13 @@ pub fn day_before(now: u64, days: u64) -> String {
     format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
 }
 
+/// Phil's own entries, without hidden ones.
 const ENTRIES: &str = "SELECT id, title, note AS category, day, time, zone, repeat, until \
+     FROM calendar_entries WHERE id NOT IN (SELECT entry_id FROM calendar_hidden) \
+     ORDER BY day, time, id";
+/// For Phil: all of them.
+const ALL_ENTRIES: &str = "SELECT id, title, note AS category, day, time, zone, repeat, until, \
+       id IN (SELECT entry_id FROM calendar_hidden) AS hidden \
      FROM calendar_entries ORDER BY day, time, id";
 /// 1: shown because of "All teams", not for a picked team. Such games at the
 /// same time become one entry, the conference (web/src/calendar-days.ts).
@@ -425,7 +437,7 @@ pub async fn for_phil(db: &Db) -> Result<Value, DbError> {
     let (from, to) = window(now);
     let rows = db
         .query(vec![
-            sql!(ENTRIES),
+            sql!(ALL_ENTRIES),
             sql!(
                 format!("SELECT id, league_id, league, title, start, day, status, hidden, found_title, found_start, found_day, \
                  {CONFERENCE} \
@@ -499,7 +511,7 @@ async fn categories(db: &Db) -> Result<Value, DbError> {
         let start = crate::push::reminders::starts(&entry, from, to, &jiff::tz::TimeZone::UTC);
         Some((*start.first()?, entry.category))
     }));
-    soon.sort_by_key(|(start, _)| start.abs_diff(now));
+    soon.sort_by_cached_key(|(start, name)| (start.abs_diff(now), name.to_lowercase()));
     let mut list: Vec<String> = Vec::new();
     for name in soon
         .into_iter()
@@ -585,6 +597,7 @@ pub async fn add_entry(db: &Db, entry: Entry) -> Result<(), String> {
             "DELETE FROM calendar_entries WHERE (repeat = '' AND day < ?1) OR (until <> '' AND until < ?1)",
             old
         ),
+        sql!(NO_LONGER_HIDDEN),
         sql!(
             "INSERT INTO calendar_entries (id, title, note, day, time, zone, repeat, until) \
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 \
@@ -599,14 +612,26 @@ pub async fn add_entry(db: &Db, entry: Entry) -> Result<(), String> {
             e.until,
             MAX_ENTRIES
         ),
+        hide(id, e.hidden),
     ];
     stmts.extend(db.change_note());
     let rows = db.query(stmts).await.map_err(|e| e.to_string())?;
     changed(db);
-    if rows[1].is_empty() {
+    if rows[2].is_empty() {
         return Err(ENTRIES_FULL.into());
     }
     Ok(())
+}
+
+fn hide(id: &str, hidden: bool) -> Stmt {
+    match hidden {
+        true => sql!(
+            "INSERT INTO calendar_hidden (entry_id) SELECT id FROM calendar_entries WHERE id = ?1 \
+             ON CONFLICT DO NOTHING",
+            id
+        ),
+        false => sql!("DELETE FROM calendar_hidden WHERE entry_id = ?1", id),
+    }
 }
 
 pub async fn change_entry(db: &Db, id: &str, entry: Entry) -> Result<(), String> {
@@ -624,7 +649,7 @@ pub async fn change_entry(db: &Db, id: &str, entry: Entry) -> Result<(), String>
         e.repeat,
         e.until
     );
-    write(db, vec![stmt], Some(NO_ENTRY)).await
+    write(db, vec![stmt, hide(id, e.hidden)], Some(NO_ENTRY)).await
 }
 
 pub async fn delete_entry(db: &Db, id: &str) -> Result<(), String> {
@@ -632,7 +657,7 @@ pub async fn delete_entry(db: &Db, id: &str) -> Result<(), String> {
         "DELETE FROM calendar_entries WHERE id = ?1 RETURNING id",
         id
     );
-    write(db, vec![stmt], Some(NO_ENTRY)).await
+    write(db, vec![stmt, sql!(NO_LONGER_HIDDEN)], Some(NO_ENTRY)).await
 }
 
 pub async fn set_free_days(db: &Db, days: &[String], free: bool) -> Result<(), String> {
@@ -1066,7 +1091,34 @@ mod tests {
                 .unwrap_err(),
             NO_ENTRY
         );
+
+        // Hidden: only Phil still has it.
+        for hidden in [true, true, false, true] {
+            let hide = Entry {
+                hidden,
+                ..new("Quiz", &today)
+            };
+            change_entry(&db, id, hide).await.unwrap();
+            let phils = for_phil(&db).await.unwrap()["entries"].clone();
+            assert_eq!(phils[0]["hidden"], u8::from(hidden));
+            let friends = for_friends(&db).await.unwrap()["entries"].clone();
+            assert_eq!(friends.as_array().unwrap().is_empty(), hidden);
+            let soon = db.query(starting(0, 1)).await.unwrap();
+            assert_eq!(soon[0].is_empty(), hidden, "no reminder either");
+        }
         delete_entry(&db, id).await.unwrap();
+        let left = db
+            .rows(sql!("SELECT * FROM calendar_hidden"))
+            .await
+            .unwrap();
+        assert!(left.is_empty());
+        let secret = Entry {
+            hidden: true,
+            ..new("Secret", &today)
+        };
+        add_entry(&db, secret).await.unwrap();
+        let friends = for_friends(&db).await.unwrap()["entries"].clone();
+        assert_eq!(friends, json!([]), "hidden from the start");
         assert_eq!(delete_entry(&db, id).await.unwrap_err(), NO_ENTRY);
 
         let days = [today.clone(), "2099-12-31".to_owned()];
