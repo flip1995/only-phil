@@ -138,7 +138,9 @@ fn write(name: &str, items: &[Item], now: u64) -> String {
         line(&format!("DURATION:{LENGTH}"));
         line(&format!("SUMMARY:{}", escaped(&item.title)));
         if !item.detail.is_empty() {
-            line(&format!("DESCRIPTION:{}", escaped(&item.detail)));
+            let texts = std::iter::once(&item.detail).chain(&item.games);
+            let texts: Vec<String> = texts.map(|t| escaped(t)).collect();
+            line(&format!("DESCRIPTION:{}", texts.join("\\n")));
         }
         line("END:VEVENT");
     }
@@ -167,6 +169,7 @@ mod tests {
             start: 1_798_759_800,
             title: "Ä, B; C\\D\nX".into(),
             detail: "ü".repeat(60),
+            games: vec!["A vs B".into(), "C, D vs E".into()],
         };
         let file = write(NAME, &[item], 1_798_700_000);
         assert!(file.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"));
@@ -175,7 +178,8 @@ mod tests {
         assert!(file.contains("\r\nSUMMARY:Ä\\, B\\; C\\\\DX\r\n"));
         assert!(file.split("\r\n").all(|l| l.len() <= LINE), "{file}");
         let unfolded = file.replace("\r\n ", "");
-        assert!(unfolded.contains(&format!("DESCRIPTION:{}\r\n", "ü".repeat(60))));
+        let description = format!("DESCRIPTION:{}\\nA vs B\\nC\\, D vs E\r\n", "ü".repeat(60));
+        assert!(unfolded.contains(&description), "{unfolded}");
     }
 
     #[tokio::test]

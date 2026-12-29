@@ -46,7 +46,8 @@ their calendar app. Every account has its own, which follows **My calendar** and
 is named after the friend; friends without an account share one. The addresses
 work without a login, also with your PC off if you use
 [hosting](../setup/hosting.md), and a new viewer password doesn't change them.
-What you stream isn't in them on stream-free days.
+What you stream isn't in them on stream-free days. A conference has its games in
+the description.
 
 ## Reminders
 

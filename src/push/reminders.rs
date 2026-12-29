@@ -69,6 +69,9 @@ pub struct Item {
     pub start: u64,
     pub title: String,
     pub detail: String,
+    /// A conference's games; reminders only say how many.
+    #[serde(default)]
+    pub games: Vec<String>,
 }
 
 /// What stands for Phil's own entries in the list of leagues.
@@ -135,6 +138,7 @@ pub fn soon(
         start: g.start,
         title,
         detail: detail + if streamed { "" } else { NOT_STREAMED },
+        games: Vec::new(),
     };
     for game in games.iter().filter(|g| g.start > now && g.start <= to) {
         let id = &game.league_id;
@@ -165,7 +169,12 @@ pub fn soon(
             1 => (g.title.clone(), g.league.clone()),
             n => (format!("{} conference", g.league), format!("{n} games")),
         };
-        items.push(item(g, title, detail, *streamed));
+        let mut conference = item(g, title, detail, *streamed);
+        if games.len() > 1 {
+            conference.games = games.iter().map(|g| g.title.clone()).collect();
+            conference.games.sort();
+        }
+        items.push(conference);
     }
     if wants.reminders && !wants.muted.iter().any(|m| m == OWN) {
         for e in entries {
@@ -174,6 +183,7 @@ pub fn soon(
                 start,
                 title: e.title.clone(),
                 detail: e.category.clone(),
+                games: Vec::new(),
             }));
         }
     }

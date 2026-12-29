@@ -1167,6 +1167,8 @@ test("calendar: links for calendar apps, without a login", async () => {
     const all = await read(guest.path);
     assert.equal(all.length, 2);
     assert.equal(all[0], "Some League conference");
+    const file = await (await mf.dispatchFetch(SITE + guest.path)).text();
+    assert.match(file, /^DESCRIPTION:2 games\\nHome 1 vs Away 1\\nHome 2 vs Away 2\r$/m);
     assert.deepEqual(await read(own.path), all);
     await b.call("/api/calendar/mine", { streams: false, picks: { 77: ["Home 1"] } });
     assert.deepEqual((await b.call(link)).json, own, "stays");
